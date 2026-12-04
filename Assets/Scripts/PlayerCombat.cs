@@ -1,0 +1,531 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+/// <summary>一招攻击的数据，在 Inspector 里可以直接调。</summary>
+[Serializable]
+public class AttackData
+{
+    public string name = "Attack";
+    [Tooltip("播放哪个动画状态（Animator 里的名字）。留空就用方块挥剑")]
+    public string animState = "";
+    public float damage = 20f;
+    public float staminaCost = 15f;
+    [Tooltip("抬手时间（秒）：这段时间还没有伤害")]
+    public float windup = 0.15f;
+    [Tooltip("出伤害的时间（秒）")]
+    public float active = 0.12f;
+    [Tooltip("收招时间（秒）：这段时间不能动")]
+    public float recovery = 0.3f;
+    [Tooltip("出招时往前踏多远（米）")]
+    public float lunge = 0.5f;
+    [Tooltip("打中时停顿多久（秒），让打击更有分量")]
+    public float hitstop = 0.06f;
+    [Tooltip("敌人用：抬手时就往前冲多远（米），飞扑这类突进招用")]
+    public float windupLunge = 0f;
+    [Tooltip("敌人用（延迟攻击）：举到最高处后停住多久（秒）再砍下来，专门骗玩家提前翻滚")]
+    public float windupHold = 0f;
+    [Tooltip("破防招式（踢腿）：能踢开举着的盾，没举盾时额外造成韧性伤害")]
+    public bool guardBreak = false;
+    [Tooltip("破防招式额外的韧性伤害（打断敌人出招用）")]
+    public float extraPoiseDamage = 0f;
+    [Tooltip("挥剑起点角度")]
+    public Vector3 swingStart = new Vector3(10f, 70f, 0f);
+    [Tooltip("挥剑终点角度")]
+    public Vector3 swingEnd = new Vector3(10f, -70f, 0f);
+}
+
+public enum AttackPhase { None, Windup, Active, Recovery }
+
+/// <summary>
+/// 玩家攻击。
+/// 键鼠：左键轻攻击（可以连 3 下），Shift + 左键重攻击，按 W 的同时点左键 = 踢腿。
+/// 手柄：RB / R1 轻攻击，RT / R2 重攻击，左摇杆往前推的同时按 RB / R1 = 踢腿。
+/// 每一招分三段：抬手 → 出伤害 → 收招。收招后半段可以接下一招或翻滚取消。
+/// </summary>
+[RequireComponent(typeof(PlayerController))]
+public class PlayerCombat : MonoBehaviour
+{
+    [Header("武器")]
+    [Tooltip("挥剑时转动的那个点（肩膀）")]
+    public Transform weaponPivot;
+    [Tooltip("不攻击时剑的角度")]
+    public Vector3 idlePose = new Vector3(70f, 0f, 0f);
+
+    [Header("招式")]
+    public AttackData[] lightCombo =
+    {
+        new AttackData { name = "Light 1", damage = 20f, staminaCost = 15f, windup = 0.15f, active = 0.12f, recovery = 0.3f, lunge = 0.5f, hitstop = 0.06f,
+                         swingStart = new Vector3(10f, 70f, 0f), swingEnd = new Vector3(10f, -70f, 0f) },
+        new AttackData { name = "Light 2", damage = 20f, staminaCost = 15f, windup = 0.12f, active = 0.12f, recovery = 0.3f, lunge = 0.5f, hitstop = 0.06f,
+                         swingStart = new Vector3(20f, -70f, 0f), swingEnd = new Vector3(0f, 70f, 0f) },
+        new AttackData { name = "Light 3", damage = 28f, staminaCost = 18f, windup = 0.2f, active = 0.14f, recovery = 0.45f, lunge = 0.9f, hitstop = 0.08f,
+                         swingStart = new Vector3(-30f, 80f, 0f), swingEnd = new Vector3(40f, -80f, 0f) },
+    };
+    public AttackData heavyAttack = new AttackData
+    {
+        name = "Heavy", damage = 45f, staminaCost = 30f, windup = 0.4f, active = 0.15f, recovery = 0.55f, lunge = 0.8f, hitstop = 0.12f,
+        swingStart = new Vector3(-80f, 0f, 0f), swingEnd = new Vector3(60f, 0f, 0f),
+    };
+
+    [Header("跳劈（冲刺中按重攻击）")]
+    public AttackData jumpAttack = new AttackData
+    {
+        name = "Jump Attack", damage = 55f, staminaCost = 30f, windup = 0.55f, active = 0.2f, recovery = 0.6f, lunge = 3f, hitstop = 0.12f,
+        swingStart = new Vector3(-80f, 0f, 0f), swingEnd = new Vector3(70f, 0f, 0f),
+    };
+
+    [Header("踢腿（按 W 的同时按轻攻击）：伤害低，但能破防、打断普通敌人")]
+    public AttackData kick = new AttackData
+    {
+        name = "Kick", damage = 8f, staminaCost = 15f, windup = 0.25f, active = 0.15f, recovery = 0.4f, lunge = 0.4f, hitstop = 0.08f,
+        guardBreak = true, extraPoiseDamage = 40f,
+        swingStart = new Vector3(70f, 0f, 0f), swingEnd = new Vector3(70f, 0f, 0f),
+    };
+    [Tooltip("按下 W（或摇杆推前）之后多久之内按攻击算踢腿（秒）。按住 W 一直走再攻击还是普通攻击")]
+    public float kickInputWindow = 0.2f;
+
+    [Header("背刺（站在敌人背后按轻攻击）")]
+    public AttackData backstab = new AttackData
+    {
+        name = "Backstab", damage = 120f, staminaCost = 0f, windup = 0.45f, active = 0.1f, recovery = 0.9f, lunge = 0f, hitstop = 0.2f,
+        swingStart = new Vector3(0f, 0f, 0f), swingEnd = new Vector3(90f, 0f, 0f),
+    };
+    [Tooltip("离敌人多近才能背刺（米）")]
+    public float backstabRange = 2.5f;
+    [Tooltip("敌人背后多大角度内算“背后”（度）")]
+    public float backstabAngle = 140f;
+    [Tooltip("玩家面朝敌人（或往敌人那边按方向键）的角度误差多大也算（度）")]
+    public float backstabFacingAngle = 75f;
+    [Tooltip("背刺时把玩家吸到敌人背后多远的地方（米），大块头会自动乘上体型")]
+    public float backstabDistance = 0.8f;
+    [Tooltip("吸附到敌人背后用多长时间（秒）。0 = 瞬间过去")]
+    public float backstabSnapTime = 0.12f;
+
+    [Header("命中判定（选中角色时场景里会画出红框）")]
+    public float reach = 1.8f;
+    public float width = 1.6f;
+    public LayerMask hitMask = ~0;
+
+    [Header("手感")]
+    [Tooltip("收招进行到多少比例后，可以接下一招或翻滚")]
+    [Range(0f, 1f)] public float cancelPoint = 0.3f;
+    [Tooltip("提前按键能记住多久（秒）")]
+    public float inputBufferTime = 0.4f;
+
+    public AttackPhase Phase { get; private set; }
+    public bool IsAttacking => Phase != AttackPhase.None;
+    /// <summary>现在能不能被翻滚打断（背刺整段都不能打断，和黑魂一样）</summary>
+    public bool CanBeCanceled => Phase == AttackPhase.None
+        || (Phase == AttackPhase.Recovery && criticalTarget == null && phaseTimer >= current.recovery * cancelPoint);
+    /// <summary>出招时往前踏步的速度，由 PlayerController 拿去移动角色</summary>
+    public Vector3 LungeVelocity { get; private set; }
+    /// <summary>打中敌人后的停顿中（动画也要跟着冻住）</summary>
+    public bool InHitstop => hitstopTimer > 0f;
+    /// <summary>背刺过程中玩家无敌（和黑魂一样）</summary>
+    public bool IsInvulnerable => IsAttacking && criticalTarget != null;
+    /// <summary>每出一招触发一次，PlayerAnimator 用它来播放攻击动画</summary>
+    public event Action<AttackData> AttackStarted;
+
+    enum AttackInput { None, Light, Heavy, Kick }
+
+    PlayerController controller;
+    PlayerStats stats;
+    PlayerLockOn lockOn;
+    CharacterController characterController;
+    EnemyHealth criticalTarget; // 正在背刺的敌人
+    CharacterController criticalTargetCC; // 背刺时和它之间的碰撞先关掉，才能贴到它背后
+    float snapSpeed;
+    AttackData current;
+    int comboIndex;
+    float phaseTimer;
+    float hitstopTimer;
+    AttackInput buffered;
+    float bufferedAt;
+    float forwardPressedAt = -10f;
+    bool stickWasForward;
+    readonly HashSet<EnemyHealth> hitThisSwing = new HashSet<EnemyHealth>();
+
+    void Awake()
+    {
+        controller = GetComponent<PlayerController>();
+        stats = GetComponent<PlayerStats>();
+        lockOn = GetComponent<PlayerLockOn>();
+        characterController = GetComponent<CharacterController>();
+    }
+
+    void Update()
+    {
+        if (stats != null && stats.IsDead)
+        {
+            Cancel();
+            buffered = AttackInput.None;
+            UpdateWeaponPose();
+            return;
+        }
+
+        ReadInput();
+        if (buffered != AttackInput.None && Time.time - bufferedAt > inputBufferTime)
+            buffered = AttackInput.None;
+
+        // 背刺中：一直贴在敌人正背后（打中停顿时也要贴着）
+        if (criticalTarget != null && IsAttacking) HoldBackstabPosition();
+
+        // 打中时的停顿：招式和武器都冻住一小会儿
+        if (hitstopTimer > 0f)
+        {
+            hitstopTimer -= Time.deltaTime;
+            LungeVelocity = Vector3.zero;
+            return;
+        }
+
+        if (!IsAttacking)
+        {
+            if (buffered != AttackInput.None && !controller.IsRolling && !controller.IsStunned && !controller.IsGuardStunned && !controller.IsDrinking)
+                StartAttack(buffered);
+        }
+        else
+        {
+            Tick();
+        }
+
+        UpdateWeaponPose();
+    }
+
+    /// <summary>中断当前攻击（翻滚取消、死亡时用）</summary>
+    public void Cancel()
+    {
+        Phase = AttackPhase.None;
+        LungeVelocity = Vector3.zero;
+        hitstopTimer = 0f;
+        comboIndex = 0;
+        EndBackstab();
+    }
+
+    void StartAttack(AttackInput input)
+    {
+        buffered = AttackInput.None;
+        if (stats != null && !stats.HasStamina) return; // 没体力就出不了招
+
+        EndBackstab();
+        if (input == AttackInput.Heavy && controller.IsSprinting)
+        {
+            current = jumpAttack; // 冲刺中重攻击 = 跳劈
+            comboIndex = 0;
+        }
+        else if ((input == AttackInput.Light || input == AttackInput.Kick) && TryFindBackstabTarget(out EnemyHealth target))
+        {
+            current = backstab; // 在敌人背后：踢腿也算背刺
+            comboIndex = 0;
+            criticalTarget = target;
+        }
+        else if (input == AttackInput.Kick)
+        {
+            current = kick;
+            comboIndex = 0; // 踢完重新从第一下轻攻击开始
+        }
+        else if (input == AttackInput.Heavy)
+        {
+            current = heavyAttack;
+            comboIndex = 0;
+        }
+        else
+        {
+            current = lightCombo[comboIndex % lightCombo.Length];
+            comboIndex++;
+        }
+
+        if (stats != null) stats.UseStamina(current.staminaCost);
+        Phase = AttackPhase.Windup;
+        phaseTimer = 0f;
+        hitThisSwing.Clear();
+        if (criticalTarget != null) BeginBackstab();
+        else FaceAttackDirection(1f);
+        AttackStarted?.Invoke(current);
+    }
+
+    /// <summary>找一个可以背刺的敌人：离得够近、玩家在它背后、玩家面朝它</summary>
+    bool TryFindBackstabTarget(out EnemyHealth best)
+    {
+        best = null;
+        float bestDistance = float.MaxValue;
+        foreach (var lockTarget in LockOnTarget.All)
+        {
+            var enemy = lockTarget.GetComponentInParent<EnemyHealth>();
+            if (enemy == null || !enemy.IsAlive) continue;
+            var ai = enemy.GetComponent<EnemyAI>();
+            if (ai != null && !ai.CanBeBackstabbed) continue;
+
+            Vector3 enemyToPlayer = transform.position - enemy.transform.position;
+            enemyToPlayer.y = 0f;
+            float distance = enemyToPlayer.magnitude;
+            float range = backstabRange * Mathf.Max(1f, enemy.transform.lossyScale.x); // 大块头的背后也大一点
+            if (distance > range || distance < 0.01f) continue;
+
+            // 玩家要在敌人背后
+            Vector3 enemyForward = enemy.transform.forward;
+            enemyForward.y = 0f;
+            if (Vector3.Angle(enemyForward, enemyToPlayer) < 180f - backstabAngle * 0.5f) continue;
+
+            // 玩家要面朝敌人（或者正往敌人那边按方向键）
+            Vector3 playerToEnemy = -enemyToPlayer;
+            Vector3 move = controller.MoveInputDirection;
+            bool facing = Vector3.Angle(transform.forward, playerToEnemy) < backstabFacingAngle
+                || (move.sqrMagnitude > 0.01f && Vector3.Angle(move, playerToEnemy) < backstabFacingAngle);
+            if (!facing) continue;
+
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = enemy;
+            }
+        }
+        return best != null;
+    }
+
+    /// <summary>
+    /// 背刺开始：敌人整段动作期间动不了；玩家在很短的时间里滑到敌人正后方、面朝敌人的前方
+    /// （先关掉和这个敌人之间的碰撞，不然会被它的身体挡住，停在歪的位置）
+    /// </summary>
+    void BeginBackstab()
+    {
+        var ai = criticalTarget.GetComponent<EnemyAI>();
+        if (ai != null) ai.BeginCriticalHold(current.windup + current.active + current.recovery + 0.3f);
+
+        criticalTargetCC = criticalTarget.GetComponent<CharacterController>();
+        if (characterController != null && criticalTargetCC != null)
+            Physics.IgnoreCollision(characterController, criticalTargetCC, true);
+
+        Vector3 offset = BackstabSpot() - transform.position;
+        offset.y = 0f;
+        snapSpeed = backstabSnapTime > 0.001f ? offset.magnitude / backstabSnapTime : float.MaxValue;
+        HoldBackstabPosition();
+    }
+
+    /// <summary>敌人正后方的那个点（和玩家脚底一样高）</summary>
+    Vector3 BackstabSpot()
+    {
+        Transform enemy = criticalTarget.transform;
+        Vector3 enemyForward = enemy.forward;
+        enemyForward.y = 0f;
+        enemyForward.Normalize();
+        float distance = backstabDistance * Mathf.Max(1f, enemy.lossyScale.x);
+        Vector3 spot = enemy.position - enemyForward * distance;
+        spot.y = transform.position.y;
+        return spot;
+    }
+
+    /// <summary>每一帧把玩家往敌人背后那个点拉（吸附），到了以后就一直贴着，朝向也对准</summary>
+    void HoldBackstabPosition()
+    {
+        Vector3 spot = BackstabSpot();
+        Vector3 offset = spot - transform.position;
+        offset.y = 0f;
+        float step = snapSpeed * Time.deltaTime;
+        Vector3 move = offset.magnitude <= step ? offset : offset.normalized * step;
+        if (characterController != null && characterController.enabled) characterController.Move(move);
+        else transform.position += move;
+
+        Vector3 face = criticalTarget.transform.position - spot;
+        face.y = 0f;
+        if (face.sqrMagnitude > 0.001f)
+        {
+            Quaternion wanted = Quaternion.LookRotation(face);
+            float turn = backstabSnapTime > 0.001f ? 720f * Time.deltaTime : 360f;
+            transform.rotation = Quaternion.RotateTowards(transform.rotation, wanted, turn);
+        }
+    }
+
+    /// <summary>背刺结束（播完、被打断、死亡）：恢复和那个敌人之间的碰撞</summary>
+    void EndBackstab()
+    {
+        if (characterController != null && criticalTargetCC != null)
+            Physics.IgnoreCollision(characterController, criticalTargetCC, false);
+        criticalTargetCC = null;
+        criticalTarget = null;
+    }
+
+    void Tick()
+    {
+        phaseTimer += Time.deltaTime;
+        float lungeSpeed = current.lunge / Mathf.Max(0.01f, current.windup + current.active);
+
+        switch (Phase)
+        {
+            case AttackPhase.Windup:
+                LungeVelocity = transform.forward * lungeSpeed;
+                if (criticalTarget == null) FaceAttackDirection(10f * Time.deltaTime); // 抬手时还能微调方向
+                if (phaseTimer >= current.windup)
+                {
+                    NextPhase(AttackPhase.Active, current.windup);
+                    // 出刀的风声（背刺不用，捅进去时有专门的声音）
+                    if (criticalTarget == null)
+                        GameFeel.Swing(transform.position + Vector3.up * 1.2f, current == heavyAttack || current == jumpAttack);
+                }
+                break;
+
+            case AttackPhase.Active:
+                LungeVelocity = transform.forward * lungeSpeed;
+                CheckHits();
+                if (phaseTimer >= current.active) NextPhase(AttackPhase.Recovery, current.active);
+                break;
+
+            case AttackPhase.Recovery:
+                LungeVelocity = Vector3.zero;
+                // 背刺要整段播完才能接下一招
+                if (buffered != AttackInput.None && criticalTarget == null && phaseTimer >= current.recovery * cancelPoint)
+                {
+                    StartAttack(buffered); // 连招
+                }
+                else if (phaseTimer >= current.recovery)
+                {
+                    Phase = AttackPhase.None;
+                    comboIndex = 0; // 没接上，连招重置
+                    EndBackstab();
+                }
+                break;
+        }
+    }
+
+    void NextPhase(AttackPhase next, float previousDuration)
+    {
+        Phase = next;
+        phaseTimer -= previousDuration;
+    }
+
+    /// <summary>锁定时转向敌人，否则转向正在按的方向。amount = 1 表示瞬间转过去。</summary>
+    void FaceAttackDirection(float amount)
+    {
+        Vector3 direction = Vector3.zero;
+        if (lockOn != null && lockOn.IsLocked)
+            direction = lockOn.CurrentTarget.transform.position - transform.position;
+        else
+            direction = controller.MoveInputDirection;
+        direction.y = 0f;
+        if (direction.sqrMagnitude < 0.001f) return;
+        transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(direction), amount);
+    }
+
+    void GetHitBox(out Vector3 center, out Vector3 halfExtents)
+    {
+        center = transform.position + Vector3.up * 1f + transform.forward * (reach * 0.5f + 0.2f);
+        halfExtents = new Vector3(width * 0.5f, 0.9f, reach * 0.5f);
+    }
+
+    void CheckHits()
+    {
+        float multiplier = stats != null ? stats.DamageMultiplier : 1f; // 力量加成
+
+        // 背刺：直接打中被抓住的那个敌人，不用判定框
+        if (criticalTarget != null)
+        {
+            if (criticalTarget.IsAlive && !criticalTarget.Invulnerable && hitThisSwing.Add(criticalTarget))
+            {
+                criticalTarget.TakeDamage(current.damage * multiplier);
+                hitstopTimer = current.hitstop;
+                Vector3 stabPoint = criticalTarget.transform.position + Vector3.up * 1.1f * criticalTarget.transform.lossyScale.y;
+                GameFeel.Backstab(criticalTarget, stabPoint, -transform.forward + Vector3.up * 0.5f, current.hitstop);
+            }
+            return;
+        }
+
+        GetHitBox(out Vector3 center, out Vector3 halfExtents);
+        foreach (var hit in Physics.OverlapBox(center, halfExtents, transform.rotation, hitMask, QueryTriggerInteraction.Ignore))
+        {
+            var enemy = hit.GetComponentInParent<EnemyHealth>();
+            if (enemy == null || !enemy.IsAlive || enemy.Invulnerable) continue;
+            if (!hitThisSwing.Add(enemy)) continue; // 一刀只打同一个敌人一次
+            var ai = enemy.GetComponent<EnemyAI>();
+            bool wasGuarding = current.guardBreak && ai != null && ai.IsGuarding;
+            enemy.TakeDamage(current.damage * multiplier);
+            hitstopTimer = current.hitstop;
+
+            // 打击感：声音、火花、震动（打中的位置 = 敌人身上离主角胸口最近的点）
+            Vector3 chest = transform.position + Vector3.up * 1.2f;
+            Vector3 point = hit.bounds.ClosestPoint(chest);
+            Vector3 sprayDirection = -transform.forward + Vector3.up * 0.4f;
+            GameFeel.PlayerHitEnemy(enemy, point, sprayDirection, current.hitstop,
+                current == heavyAttack || current == jumpAttack, current == kick);
+
+            if (current.guardBreak && enemy.IsAlive)
+            {
+                if (ai != null) ai.ReceiveGuardBreak(current.extraPoiseDamage);
+                if (wasGuarding) GameFeel.EnemyGuardBroken(point, sprayDirection);
+            }
+        }
+    }
+
+    void UpdateWeaponPose()
+    {
+        if (weaponPivot == null) return;
+        Quaternion idle = Quaternion.Euler(idlePose);
+
+        if (!IsAttacking)
+        {
+            weaponPivot.localRotation = Quaternion.Slerp(weaponPivot.localRotation, idle, 1f - Mathf.Exp(-15f * Time.deltaTime));
+            return;
+        }
+
+        Quaternion start = Quaternion.Euler(current.swingStart);
+        Quaternion end = Quaternion.Euler(current.swingEnd);
+        switch (Phase)
+        {
+            case AttackPhase.Windup:
+                weaponPivot.localRotation = Quaternion.Slerp(idle, start, EaseOut(phaseTimer / current.windup));
+                break;
+            case AttackPhase.Active:
+                weaponPivot.localRotation = Quaternion.Slerp(start, end, EaseOut(phaseTimer / current.active));
+                break;
+            case AttackPhase.Recovery:
+                weaponPivot.localRotation = Quaternion.Slerp(end, idle, phaseTimer / current.recovery);
+                break;
+        }
+    }
+
+    static float EaseOut(float t)
+    {
+        t = Mathf.Clamp01(t);
+        return 1f - (1f - t) * (1f - t);
+    }
+
+    void ReadInput()
+    {
+        var gamepad = Gamepad.current;
+        var keyboard = Keyboard.current;
+
+        // 记录“刚刚按下前进”的时间：W 按下的那一刻，或者左摇杆刚推到前面
+        if (keyboard != null && (keyboard.wKey.wasPressedThisFrame || keyboard.upArrowKey.wasPressedThisFrame))
+            forwardPressedAt = Time.time;
+        bool stickForward = gamepad != null && gamepad.leftStick.ReadValue().y > 0.7f;
+        if (stickForward && !stickWasForward) forwardPressedAt = Time.time;
+        stickWasForward = stickForward;
+
+        if (InputBlocker.Blocked || controller.ControlLocked) return;
+        // 鼠标没锁定时（比如按了 Esc）点击只是为了回到游戏，不算攻击
+        var mouse = Cursor.lockState == CursorLockMode.Locked ? Mouse.current : null;
+
+        // 按住 Shift 再点左键 = 重攻击
+        bool shiftHeld = keyboard != null && (keyboard.leftShiftKey.isPressed || keyboard.rightShiftKey.isPressed);
+        bool click = mouse != null && mouse.leftButton.wasPressedThisFrame;
+
+        bool light = (click && !shiftHeld)
+            || (gamepad != null && gamepad.rightShoulder.wasPressedThisFrame);
+        bool heavy = (click && shiftHeld)
+            || (gamepad != null && gamepad.rightTrigger.wasPressedThisFrame);
+
+        // 前进和攻击几乎同时按下 = 踢腿（冲刺时不算，冲刺本来就一直按着前进）
+        bool kickTiming = Time.time - forwardPressedAt <= kickInputWindow && !controller.IsSprinting;
+
+        if (heavy) { buffered = AttackInput.Heavy; bufferedAt = Time.time; }
+        else if (light) { buffered = kickTiming ? AttackInput.Kick : AttackInput.Light; bufferedAt = Time.time; }
+    }
+
+    void OnDrawGizmosSelected()
+    {
+        GetHitBox(out Vector3 center, out Vector3 halfExtents);
+        Gizmos.color = new Color(1f, 0f, 0f, 0.5f);
+        Gizmos.matrix = Matrix4x4.TRS(center, transform.rotation, Vector3.one);
+        Gizmos.DrawWireCube(Vector3.zero, halfExtents * 2f);
+    }
+}
