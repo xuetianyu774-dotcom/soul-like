@@ -41,7 +41,25 @@ public static class EnemyAnimationSetup
         { "Slash3", 1.0f },     // 主角的轻攻击 3（连招最后一下）
         { "Leap", 1.5f },       // 主角的跳劈（飞扑）：原动作起跳前准备太久，加快
         { "Kick", 1.1f },       // 踢腿
+        // 下面是只给敌人用的动作（主角没用的 Mixamo 动作），剑士、盾兵的新招式
+        { "SlashB", 1.1f },     // sword and shield slash (2)
+        { "SlashD", 1.1f },     // sword and shield slash (4)
+        { "SlashE", 1.1f },     // sword and shield slash (5)
+        { "AttackB", 1.0f },    // sword and shield attack (2)
+        { "ShieldBash", 1.3f }, // sword and shield block：把盾往前一推，当盾击用
     };
+
+    /// <summary>只给敌人用的攻击动作：状态名 → Mixamo 文件名（文件不在就跳过这个动作）</summary>
+    static readonly (string state, string file)[] EnemyOnlyAttacks =
+    {
+        ("SlashB", "sword and shield slash (2)"),
+        ("SlashD", "sword and shield slash (4)"),
+        ("SlashE", "sword and shield slash (5)"),
+        ("AttackB", "sword and shield attack (2)"),
+        ("ShieldBash", "sword and shield block"),
+    };
+
+    const string GuardMaskPath = "Assets/Animations/EnemyUpperBody.mask";
 
     static readonly string[] MixamoLocomotion = { "WalkB", "RunF", "RunB", "StrafeWalkA", "StrafeWalkB", "StrafeRunA", "StrafeRunB" };
 
@@ -83,7 +101,7 @@ public static class EnemyAnimationSetup
         // ---------- 2. 动画 ----------
         var shared = new Dictionary<string, AnimationClip>();
         var missing = new List<string>();
-        foreach (var key in new[] { "Idle", "WalkF" }.Concat(MixamoLocomotion).Concat(new[] { "Light1", "Light2", "Light3", "Heavy", "JumpAttack", "Kick", "Hit", "Death" }))
+        foreach (var key in new[] { "Idle", "WalkF" }.Concat(MixamoLocomotion).Concat(new[] { "Light1", "Light2", "Light3", "Heavy", "JumpAttack", "Kick", "Hit", "Death", "BlockIdle", "BlockHit" }))
         {
             shared[key] = PlayerAnimationSetup.LoadPlayerClip(key);
             if (shared[key] == null) missing.Add(key);
@@ -126,10 +144,27 @@ public static class EnemyAnimationSetup
             { "Kick", shared["Kick"] },
         };
         if (ownAttack != null) attackClips["OwnAttack"] = ownAttack;
+
+        // 只给敌人用的动作：用主角的骨骼导入（和主角的动作一样能套到骷髅身上）
+        var playerAvatar = PlayerAnimationSetup.LoadPlayerAvatar();
+        var enemyOnly = new List<string>();
+        foreach (var (state, file) in EnemyOnlyAttacks)
+        {
+            string path = $"{PlayerAnimationSetup.AnimFolder}/{file}.fbx";
+            if (playerAvatar == null || AssetImporter.GetAtPath(path) == null) continue;
+            var clip = PlayerAnimationSetup.ImportClip(path, state, false, playerAvatar, -1, -1);
+            if (clip == null) continue;
+            attackClips[state] = clip;
+            enemyOnly.Add(state);
+        }
+        report.AppendLine("Enemy-only attacks: " + (enemyOnly.Count > 0 ? string.Join(", ", enemyOnly) : "none"));
+
         var swings = new Dictionary<string, PlayerAnimationSetup.SwingTiming>();
         foreach (var pair in attackClips)
             swings[pair.Key] = pair.Key == "Kick"
                 ? PlayerAnimationSetup.AnalyzeSwing(modelAsset, pair.Value, HumanBodyBones.RightFoot, HumanBodyBones.LeftFoot) // 踢腿看脚
+                : pair.Key == "ShieldBash"
+                ? PlayerAnimationSetup.AnalyzeSwing(modelAsset, pair.Value, HumanBodyBones.LeftHand, HumanBodyBones.LeftLowerArm) // 盾击看拿盾的左手
                 : PlayerAnimationSetup.AnalyzeSwing(modelAsset, pair.Value);
 
         // ---------- 被背刺倒地 / 爬起 ----------
@@ -142,7 +177,8 @@ public static class EnemyAnimationSetup
         report.AppendLine($"Knockdown: {knockdown.name}, GetUp: {getUp.name}{(getUpReversed ? " (reversed)" : "")}");
 
         // ---------- 4. 动画状态机 ----------
-        var controller = CreateController(locomotion, attackClips, shared["Hit"], shared["Death"], knockdown, getUp, getUpReversed);
+        var controller = CreateController(locomotion, attackClips, shared["Hit"], shared["Death"], knockdown, getUp, getUpReversed,
+                                          shared["BlockIdle"], shared["BlockHit"]);
         report.AppendLine("Controller: " + ControllerPath);
 
         // ---------- 5. 场景里的敌人 ----------
@@ -172,6 +208,8 @@ public static class EnemyAnimationSetup
                        ownAttack != null, swings, attackClips, report);
             var enemyAnimator = ai.GetComponent<EnemyAnimator>();
             if (enemyAnimator != null) enemyAnimator.knockdownStartTime = knockdownStart;
+            ArcherSetup.Setup(ai, report); // 弓箭手：IK、弓的材质、去掉手里的剑
+            ShieldmanSetup.Setup(ai, report); // 盾兵：左前臂装上盾
             EditorSceneManager.MarkSceneDirty(ai.gameObject.scene);
         }
 
@@ -338,7 +376,7 @@ public static class EnemyAnimationSetup
 
     static AnimatorController CreateController(List<(AnimationClip clip, Vector2 velocity)> locomotion,
         Dictionary<string, AnimationClip> attacks, AnimationClip hit, AnimationClip death,
-        AnimationClip knockdown, AnimationClip getUp, bool getUpReversed)
+        AnimationClip knockdown, AnimationClip getUp, bool getUpReversed, AnimationClip blockIdle, AnimationClip blockHit)
     {
         AssetDatabase.DeleteAsset(ControllerPath); // 每次都重新生成，保证和代码一致
         var controller = AnimatorController.CreateAnimatorControllerAtPath(ControllerPath);
@@ -352,6 +390,11 @@ public static class EnemyAnimationSetup
         parameters[3].defaultFloat = 1f;
         parameters[4].defaultFloat = getUpReversed ? 1f : 0f; // EnemyAnimator 看这个决定从头还是从尾播
         controller.parameters = parameters;
+
+        // 打开 IK：弓箭手的拉弓姿势是用 IK 摆的（ArcherIK），对别的敌人没有影响
+        var layers = controller.layers;
+        layers[0].iKPass = true;
+        controller.layers = layers;
 
         var root = controller.layers[0].stateMachine;
         var move = controller.CreateBlendTreeInController("Locomotion", out BlendTree tree, 0);
@@ -376,8 +419,38 @@ public static class EnemyAnimationSetup
         PlayerAnimationSetup.AddState(root, "Knockdown", knockdown, KnockdownSpeed);
         PlayerAnimationSetup.AddState(root, "GetUp", getUp, getUpReversed ? -GetUpSpeed : GetUpSpeed); // 负数 = 倒着播
 
+        // 上半身举盾层（盾兵用）：权重平时是 0，举盾时 EnemyAnimator 把它调到 1，腿照常走路
+        controller.AddLayer("Guard");
+        var all = controller.layers;
+        all[1].defaultWeight = 0f;
+        all[1].avatarMask = CreateGuardMask();
+        controller.layers = all;
+        var guard = controller.layers[1].stateMachine;
+        var guardIdle = PlayerAnimationSetup.AddState(guard, "BlockIdle", blockIdle, 1f);
+        guard.defaultState = guardIdle;
+        var guardHit = PlayerAnimationSetup.AddState(guard, "BlockHit", blockHit, 1.4f);
+        var back = guardHit.AddTransition(guardIdle); // 盾被砍中的动作播完，回到举盾
+        back.hasExitTime = true;
+        back.exitTime = 0.75f;
+        back.duration = 0.15f;
+
         EditorUtility.SetDirty(controller);
         return controller;
+    }
+
+    /// <summary>上半身（身体、头、两只手臂）的遮罩，举盾层只影响这些部位</summary>
+    static AvatarMask CreateGuardMask()
+    {
+        AssetDatabase.DeleteAsset(GuardMaskPath);
+        var mask = new AvatarMask();
+        for (int i = 0; i < (int)AvatarMaskBodyPart.LastBodyPart; i++)
+            mask.SetHumanoidBodyPartActive((AvatarMaskBodyPart)i, false);
+        foreach (var part in new[] { AvatarMaskBodyPart.Body, AvatarMaskBodyPart.Head,
+                                     AvatarMaskBodyPart.LeftArm, AvatarMaskBodyPart.RightArm,
+                                     AvatarMaskBodyPart.LeftFingers, AvatarMaskBodyPart.RightFingers })
+            mask.SetHumanoidBodyPartActive(part, true);
+        AssetDatabase.CreateAsset(mask, GuardMaskPath);
+        return mask;
     }
 
     /// <summary>
@@ -484,6 +557,13 @@ public static class EnemyAnimationSetup
             if (hits == null) continue;
             for (int h = 0; h < hits.Length; h++)
             {
+                // 射箭：没有专门的动作（用 IK 摆姿势），时间按招式表写的来
+                if (hits[h].projectile)
+                {
+                    hits[h].animState = "";
+                    report.AppendLine($"  {ai.patterns[p].name} #{h + 1}: arrow  windup {hits[h].windup:0.00}s");
+                    continue;
+                }
                 string state;
                 // 招式表（EnemyMovesets）里已经指定了动作，就用指定的
                 if (!string.IsNullOrEmpty(hits[h].animState) && attackClips.ContainsKey(hits[h].animState))

@@ -22,6 +22,7 @@ and a combat system built around stamina, poise, backstabs and hit feel.
 
 ### Combat
 - Light attack combo (3 hits), heavy attack, sprinting jump attack, kick (breaks shields)
+- Throwing knives: limited stock refilled at bonfires, auto-aim at the enemy in front (interrupts archers)
 - Stamina for attacks, rolls, blocking and sprinting; roll invincibility frames
 - Shield block with stamina damage and guard break
 - **Backstab**: walk up behind an enemy and attack — the player snaps into position,
@@ -36,6 +37,9 @@ and a combat system built around stamina, poise, backstabs and hit feel.
 - **Knockdown meter**: enough damage in a short window launches the enemy backwards;
   the fall animation is started at the frame where the body starts to fall
 - Hit material system (bone / flesh / metal) chooses sound and particles
+- Enemy variety: swordsmen (combos that may stop early, random feint delays, backstep dodge + counter),
+  shield skeletons (block frontal hits, shield-bash counter, guard meter, kicks break the guard),
+  archers (arrows with gravity, keep distance), brutes; enemies punish the player for drinking a flask nearby
 
 ### Boss — "Bone Warden, the Ossuary King"
 - Lies dormant as a pile of bones and rises when the player enters the arena; fog gates lock
@@ -71,12 +75,12 @@ and a combat system built around stamina, poise, backstabs and hit feel.
 ### Code map (`Assets/Scripts`)
 | Area | Files |
 |---|---|
-| Player | `PlayerController`, `PlayerCombat`, `PlayerBlock`, `PlayerLockOn`, `PlayerHealing`, `PlayerStats`, `PlayerSouls`, `PlayerAnimator` |
-| Enemies | `EnemyAI`, `EnemyHealth`, `EnemyAnimator`, `BossFight` |
-| World | `Bonfire`, `Ladder`, `ShortcutDoor`, `FogGate`, `Bloodstain`, `WorldReset`, `DamageZone` |
+| Player | `PlayerController`, `PlayerCombat`, `PlayerBlock`, `PlayerLockOn`, `PlayerHealing`, `PlayerStats`, `PlayerSouls`, `PlayerAnimator`, `ThrowingKnife` |
+| Enemies | `EnemyAI`, `EnemyHealth`, `EnemyAnimator`, `BossFight`, `BonePile`, `EnemyArcher`, `ArcherIK`, `Arrow`, `EnemyShield` |
+| World | `Bonfire`, `Ladder`, `ShortcutDoor`, `FogGate`, `Bloodstain`, `WorldReset`, `DamageZone`, `KillZone`, `ItemPickup` |
 | Feel / camera | `GameFeel`, `FootstepAudio`, `ThirdPersonCamera` |
 | UI | `UI/PlayerHUD`, `UI/BossHealthBar`, `UI/LevelUpMenu` |
-| Editor tools | `Editor/GreyboxLevelBuilder`, `Editor/PlayerAnimationSetup`, `Editor/EnemyAnimationSetup`, `Editor/EnemyMovesets`, `Editor/GameFeelSetup` |
+| Editor tools | `Editor/GreyboxLevelBuilder`, `Editor/PlayerAnimationSetup`, `Editor/EnemyAnimationSetup`, `Editor/EnemyMovesets`, `Editor/ArcherSetup`, `Editor/ShieldmanSetup`, `Editor/ZFightingFixer`, `Editor/GameFeelSetup` |
 
 ---
 
@@ -90,6 +94,7 @@ and a combat system built around stamina, poise, backstabs and hit feel.
 | Heavy attack | Shift + left click | RT / R2 |
 | Jump attack | Heavy attack while sprinting | Heavy attack while sprinting |
 | Kick | Press W and attack together | Push stick forward and attack together |
+| Throwing knife | F | Y / Triangle |
 | Block | Hold right click | Hold LB / L1 |
 | Roll / sprint | Tap / hold Space | Tap / hold B / ○ (sprint: L3) |
 | Lock on | Q or middle click | R3 |

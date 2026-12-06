@@ -28,6 +28,7 @@ public static class PlayerAnimationSetup
     const float JumpAttackSpeed = 1.2f;
     const float BackstabSpeed = 0.9f; // 背刺放慢一点，更有分量
     const float KickSpeed = 1.2f;
+    const float ThrowSpeed = 1.5f; // 扔飞刀：要快
     const float HitSpeed = 1.2f;
     const float DrinkTargetDuration = 1.8f; // 喝一口药大约多少秒
 
@@ -61,6 +62,8 @@ public static class PlayerAnimationSetup
         new Clip("JumpAttack",  "sword and shield attack",     false),
         new Clip("Backstab",    FindStabFile() ?? "sword and shield attack (4)", false),
         new Clip("Kick",        FindFileContaining("kick") ?? "sword and shield kick", false),
+        // 扔飞刀：有自己下载的 Mixamo 动作（文件名带 throw）就用它，没有就用施法的动作代替
+        new Clip("Throw",       FindFileContaining("throw") ?? "sword and shield casting", false),
         new Clip("Hit",         "sword and shield impact (3)", false),
         new Clip("Death",       "sword and shield death",      false),
         new Clip("Drink",       "Drinking",                    false),
@@ -155,6 +158,7 @@ public static class PlayerAnimationSetup
         foreach (var key in new[] { "Light1", "Light2", "Light3", "Heavy", "JumpAttack", "Backstab" })
             swings[key] = AnalyzeSwing(modelAsset, byKey[key].asset);
         swings["Kick"] = AnalyzeSwing(modelAsset, byKey["Kick"].asset, HumanBodyBones.RightFoot, HumanBodyBones.LeftFoot); // 踢腿看脚
+        swings["Throw"] = AnalyzeSwing(modelAsset, byKey["Throw"].asset, HumanBodyBones.RightHand, HumanBodyBones.LeftHand);
 
         var drink = AnalyzeDrink(modelAsset, byKey["Drink"].asset);
         if (drink.ok)
@@ -249,6 +253,8 @@ public static class PlayerAnimationSetup
             ApplyTiming(combat.jumpAttack, "JumpAttack", swings["JumpAttack"], JumpAttackSpeed, byKey["JumpAttack"].asset.length, report);
             ApplyTiming(combat.backstab, "Backstab", swings["Backstab"], BackstabSpeed, byKey["Backstab"].asset.length, report);
             ApplyTiming(combat.kick, "Kick", swings["Kick"], KickSpeed, byKey["Kick"].asset.length, report);
+            ApplyTiming(combat.throwKnife, "Throw", swings["Throw"], ThrowSpeed, byKey["Throw"].asset.length, report);
+            combat.throwKnife.recovery = Mathf.Min(combat.throwKnife.recovery, 0.35f); // 扔完很快就能动
             combat.backstab.recovery = Mathf.Max(combat.backstab.recovery, 0.7f); // 背刺后摇长一点，敌人倒地的时间也跟着长
         }
 
@@ -275,6 +281,7 @@ public static class PlayerAnimationSetup
         }
 
         AttachWeapons(animator, player.transform);
+        SetupKnifeGrip(animator, player.transform, swings["Throw"], report);
 
         // 篝火：点火、站起来的时间跟着动作长度走
         foreach (var bonfire in Object.FindObjectsByType<Bonfire>(FindObjectsInactive.Include, FindObjectsSortMode.None))
@@ -399,6 +406,13 @@ public static class PlayerAnimationSetup
     /// 在动画文件夹里找名字包含某个词的文件（比如自己另外下载的 roll、stab、sit 动作）。
     /// 给了好几个词时，按顺序找，先找到的优先。
     /// </summary>
+    /// <summary>主角模型的人形骨骼（导入只给敌人用的 Mixamo 动作时要用它当来源）；找不到返回 null</summary>
+    internal static Avatar LoadPlayerAvatar()
+    {
+        string path = FindModelPath();
+        return path == null ? null : AssetDatabase.LoadAllAssetsAtPath(path).OfType<Avatar>().FirstOrDefault(a => a.isHuman);
+    }
+
     internal static string FindFileContaining(params string[] words)
     {
         if (!Directory.Exists(AnimFolder)) return null;
@@ -674,6 +688,53 @@ public static class PlayerAnimationSetup
     }
 
     /// <summary>
+    /// 扔飞刀时手里拿刀的位置（KnifeGrip）：扔的动作是哪只手挥得快，就放在哪只手上。
+    ///   右手扔：刀放在剑握着的位置，扔的时候剑先收起来（不然剑和刀同时拿在手上）
+    ///   左手扔：按左手握拳的位置算（和剑的算法一样，左右反过来）
+    /// </summary>
+    static void SetupKnifeGrip(Animator animator, Transform player, SwingTiming throwSwing, StringBuilder report)
+    {
+        var combat = player.GetComponent<PlayerCombat>();
+        if (combat == null) return;
+        bool left = throwSwing.ok && throwSwing.bone == HumanBodyBones.LeftHand;
+        Transform hand = animator.GetBoneTransform(left ? HumanBodyBones.LeftHand : HumanBodyBones.RightHand);
+        if (hand == null) return;
+
+        var old = hand.Find("KnifeGrip");
+        if (old != null) Undo.DestroyObjectImmediate(old.gameObject);
+        var grip = new GameObject("KnifeGrip").transform;
+        Transform sword = animator.GetBoneTransform(HumanBodyBones.RightHand)?.Find("PlayerSword");
+
+        if (!left && sword != null)
+        {
+            // 和剑握在同一个位置、同一个方向
+            grip.SetParent(hand, false);
+            grip.localPosition = sword.localPosition;
+            grip.localRotation = sword.localRotation;
+            grip.localScale = sword.localScale;
+        }
+        else
+        {
+            // 模型此时是 T 字姿势（手心朝下）：握拳时刀尖朝大拇指方向
+            Vector3 up = player.up;
+            Transform finger = animator.GetBoneTransform(left ? HumanBodyBones.LeftMiddleProximal : HumanBodyBones.RightMiddleProximal);
+            Vector3 fingers = finger != null ? (finger.position - hand.position).normalized : (left ? -player.right : player.right);
+            Vector3 blade = (left ? Vector3.Cross(fingers, -up) : Vector3.Cross(-up, fingers)).normalized;
+            Vector3 position = (finger != null ? Vector3.Lerp(hand.position, finger.position, 0.6f) : hand.position) - up * 0.03f;
+            grip.SetPositionAndRotation(position, Quaternion.LookRotation(blade, up));
+            grip.SetParent(hand, true);
+        }
+        Undo.RegisterCreatedObjectUndo(grip.gameObject, "Create Knife Grip");
+
+        Undo.RecordObject(combat, "Setup Knife Grip");
+        combat.knifeGrip = grip;
+        // 右手扔：扔的时候把剑收起来
+        combat.hideWhileThrowing = !left && sword != null ? new[] { sword } : new Transform[0];
+        EditorUtility.SetDirty(combat);
+        report.AppendLine($"Throw: {(left ? "left" : "right")} hand{(left ? "" : ", sword hidden while throwing")}");
+    }
+
+    /// <summary>
     /// 做一个握在拳头里的小药瓶：瓶身在手心里，瓶口从大拇指那一侧伸出来，
     /// 这样把手举到嘴边时，瓶口正好对着嘴。瓶子会发出橙色的光（类似原素瓶）。
     /// </summary>
@@ -741,7 +802,7 @@ public static class PlayerAnimationSetup
 
     // ===================== 分析动作 =====================
 
-    internal struct SwingTiming { public bool ok; public float windup, active, recovery; }
+    internal struct SwingTiming { public bool ok; public float windup, active, recovery; public HumanBodyBones bone; }
     struct DrinkTiming { public bool ok; public float start, mouth, end; public HumanBodyBones hand; }
 
     const float SampleStep = 1f / 60f;
@@ -801,6 +862,7 @@ public static class PlayerAnimationSetup
 
             bestPeak = speed[peak];
             best.ok = true;
+            best.bone = bone; // 动得最快的是哪只手（扔飞刀用来判断用哪只手扔）
             best.windup = start;
             best.active = Mathf.Max(0.08f, end - start);
             best.recovery = Mathf.Max(0f, clip.length - end);
@@ -917,6 +979,7 @@ public static class PlayerAnimationSetup
         settle.duration = 0.2f;
         AddState(root, "Backstab", clips["Backstab"].asset, BackstabSpeed);
         AddState(root, "Kick", clips["Kick"].asset, KickSpeed);
+        AddState(root, "Throw", clips["Throw"].asset, ThrowSpeed);
         AddState(root, "Roll", clips["Roll"].asset, rollSpeed);
         AddState(root, "Hit", clips["Hit"].asset, HitSpeed);
         AddState(root, "Death", clips["Death"].asset, 1f);

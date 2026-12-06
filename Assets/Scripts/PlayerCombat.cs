@@ -24,8 +24,12 @@ public class AttackData
     public float hitstop = 0.06f;
     [Tooltip("敌人用：抬手时就往前冲多远（米），飞扑这类突进招用")]
     public float windupLunge = 0f;
+    [Tooltip("敌人用（弓箭手）：这一下是射箭，出伤害时放出一支箭，不做近身的命中判定")]
+    public bool projectile = false;
     [Tooltip("敌人用（延迟攻击）：举到最高处后停住多久（秒）再砍下来，专门骗玩家提前翻滚")]
     public float windupHold = 0f;
+    [Tooltip("敌人用（连招变化）：连招打到这一下之前，有多大机率收手不打了（0~1）。第一下填了没用")]
+    [Range(0f, 1f)] public float comboEndChance = 0f;
     [Tooltip("破防招式（踢腿）：能踢开举着的盾，没举盾时额外造成韧性伤害")]
     public bool guardBreak = false;
     [Tooltip("破防招式额外的韧性伤害（打断敌人出招用）")]
@@ -86,6 +90,31 @@ public class PlayerCombat : MonoBehaviour
     [Tooltip("按下 W（或摇杆推前）之后多久之内按攻击算踢腿（秒）。按住 W 一直走再攻击还是普通攻击")]
     public float kickInputWindow = 0.2f;
 
+    [Header("飞刀（键盘 F / 手柄 Y △）：数量有限，篝火休息、死亡后补满")]
+    public AttackData throwKnife = new AttackData
+    {
+        name = "Throw Knife", damage = 20f, staminaCost = 10f, windup = 0.25f, active = 0.05f, recovery = 0.35f, lunge = 0f, hitstop = 0f,
+        projectile = true,
+    };
+    [Tooltip("最多带几把飞刀")]
+    public int maxKnives = 10;
+    [Tooltip("飞刀的速度（米/秒）")]
+    public float knifeSpeed = 32f;
+    [Tooltip("飞刀的重力（越大掉得越快）")]
+    public float knifeGravity = 3f;
+    [Tooltip("没锁定时自动瞄准：正前方这个角度内最近的敌人（度）")]
+    public float knifeAutoAimAngle = 25f;
+    [Tooltip("自动瞄准最远多远（米）")]
+    public float knifeAutoAimRange = 30f;
+    public Material knifeBladeMaterial;
+    public Material knifeHandleMaterial;
+    [Tooltip("扔的时候手里拿刀的位置（Setup Player Animation 会放在扔飞刀那只手上）")]
+    public Transform knifeGrip;
+    [Tooltip("扔飞刀时先收起来的东西（右手扔时是剑）")]
+    public Transform[] hideWhileThrowing;
+    [Tooltip("收起 / 拿出剑的速度，越大越快")]
+    public float weaponSwapSpeed = 14f;
+
     [Header("背刺（站在敌人背后按轻攻击）")]
     public AttackData backstab = new AttackData
     {
@@ -127,8 +156,19 @@ public class PlayerCombat : MonoBehaviour
     public bool IsInvulnerable => IsAttacking && criticalTarget != null;
     /// <summary>每出一招触发一次，PlayerAnimator 用它来播放攻击动画</summary>
     public event Action<AttackData> AttackStarted;
+    /// <summary>还剩几把飞刀</summary>
+    public int Knives { get; private set; }
 
-    enum AttackInput { None, Light, Heavy, Kick }
+    /// <summary>补满飞刀（篝火休息、死亡复活时调用）</summary>
+    public void RefillKnives() => Knives = maxKnives;
+
+    enum AttackInput { None, Light, Heavy, Kick, Throw }
+
+    Vector3? knifeAimPoint;  // 这一刀往哪里扔（敌人胸口）；null = 往正前方扔
+    bool knifeThrown;
+    GameObject heldKnife;    // 扔之前拿在手上的那把刀（只是模型）
+    Vector3[] hiddenBaseScales;
+    float weaponShown = 1f;  // 1 = 剑拿在手上，0 = 收起来了
 
     PlayerController controller;
     PlayerStats stats;
@@ -153,6 +193,34 @@ public class PlayerCombat : MonoBehaviour
         stats = GetComponent<PlayerStats>();
         lockOn = GetComponent<PlayerLockOn>();
         characterController = GetComponent<CharacterController>();
+        Knives = maxKnives;
+
+        if (knifeGrip != null)
+        {
+            heldKnife = ThrowingKnife.BuildHeldVisual(knifeGrip, knifeBladeMaterial, knifeHandleMaterial);
+            heldKnife.SetActive(false);
+        }
+        if (hideWhileThrowing == null) hideWhileThrowing = new Transform[0];
+        hiddenBaseScales = new Vector3[hideWhileThrowing.Length];
+        for (int i = 0; i < hideWhileThrowing.Length; i++)
+            if (hideWhileThrowing[i] != null) hiddenBaseScales[i] = hideWhileThrowing[i].localScale;
+    }
+
+    /// <summary>
+    /// 扔飞刀时：剑收起来（缩小到看不见），抬手时手上出现一把刀，出手后刀消失（飞出去的是另一把），
+    /// 扔完剑再拿出来
+    /// </summary>
+    void UpdateThrowVisuals()
+    {
+        bool throwing = IsAttacking && current == throwKnife;
+        if (heldKnife != null) heldKnife.SetActive(throwing && Phase == AttackPhase.Windup);
+
+        if (hideWhileThrowing.Length == 0) return;
+        float target = throwing ? 0f : 1f;
+        if (Mathf.Approximately(weaponShown, target)) return;
+        weaponShown = Mathf.MoveTowards(weaponShown, target, weaponSwapSpeed * Time.deltaTime);
+        for (int i = 0; i < hideWhileThrowing.Length; i++)
+            if (hideWhileThrowing[i] != null) hideWhileThrowing[i].localScale = hiddenBaseScales[i] * weaponShown;
     }
 
     void Update()
@@ -162,8 +230,10 @@ public class PlayerCombat : MonoBehaviour
             Cancel();
             buffered = AttackInput.None;
             UpdateWeaponPose();
+            UpdateThrowVisuals();
             return;
         }
+        UpdateThrowVisuals();
 
         ReadInput();
         if (buffered != AttackInput.None && Time.time - bufferedAt > inputBufferTime)
@@ -209,6 +279,34 @@ public class PlayerCombat : MonoBehaviour
         if (stats != null && !stats.HasStamina) return; // 没体力就出不了招
 
         EndBackstab();
+        if (input == AttackInput.Throw)
+        {
+            if (Knives <= 0)
+            {
+                var hud = FindAnyObjectByType<PlayerHUD>();
+                if (hud != null) hud.ShowBanner("NO KNIVES LEFT", 1.2f);
+                return;
+            }
+            Knives--;
+            current = throwKnife;
+            comboIndex = 0;
+            knifeThrown = false;
+            knifeAimPoint = FindKnifeTarget();
+            if (stats != null) stats.UseStamina(current.staminaCost);
+            Phase = AttackPhase.Windup;
+            phaseTimer = 0f;
+            hitThisSwing.Clear();
+            // 转身对准目标（没有目标就按方向键 / 锁定的方向）
+            if (knifeAimPoint.HasValue)
+            {
+                Vector3 face = knifeAimPoint.Value - transform.position;
+                face.y = 0f;
+                if (face.sqrMagnitude > 0.001f) transform.rotation = Quaternion.LookRotation(face);
+            }
+            else FaceAttackDirection(1f);
+            AttackStarted?.Invoke(current);
+            return;
+        }
         if (input == AttackInput.Heavy && controller.IsSprinting)
         {
             current = jumpAttack; // 冲刺中重攻击 = 跳劈
@@ -367,7 +465,12 @@ public class PlayerCombat : MonoBehaviour
 
             case AttackPhase.Active:
                 LungeVelocity = transform.forward * lungeSpeed;
-                CheckHits();
+                if (current.projectile)
+                {
+                    if (!knifeThrown) ThrowKnife();
+                    knifeThrown = true;
+                }
+                else CheckHits();
                 if (phaseTimer >= current.active) NextPhase(AttackPhase.Recovery, current.active);
                 break;
 
@@ -407,6 +510,60 @@ public class PlayerCombat : MonoBehaviour
         transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(direction), amount);
     }
 
+    // ---------- 飞刀 ----------
+
+    /// <summary>
+    /// 飞刀瞄准谁：锁定了就是锁定的敌人；没锁定就找正前方（knifeAutoAimAngle 度以内）最近、中间没有墙挡着的敌人。
+    /// 返回敌人胸口的位置，找不到返回 null
+    /// </summary>
+    Vector3? FindKnifeTarget()
+    {
+        if (lockOn != null && lockOn.IsLocked && lockOn.CurrentTarget != null)
+            return lockOn.CurrentTarget.LockPoint;
+
+        Vector3 forward = controller.MoveInputDirection.sqrMagnitude > 0.01f ? controller.MoveInputDirection : transform.forward;
+        forward.y = 0f;
+        Vector3 eye = transform.position + Vector3.up * 1.5f;
+        Vector3? best = null;
+        float bestDistance = float.MaxValue;
+        foreach (var target in LockOnTarget.All)
+        {
+            var enemy = target.GetComponentInParent<EnemyHealth>();
+            if (enemy == null || !enemy.IsAlive) continue;
+            Vector3 point = target.LockPoint;
+            Vector3 flat = point - transform.position;
+            flat.y = 0f;
+            float distance = flat.magnitude;
+            if (distance > knifeAutoAimRange || distance < 0.5f) continue;
+            if (Vector3.Angle(forward, flat) > knifeAutoAimAngle) continue;
+            if (distance >= bestDistance) continue;
+            // 中间有墙挡着的不算
+            Vector3 toPoint = point - eye;
+            if (Physics.Raycast(eye, toPoint.normalized, out RaycastHit hit, toPoint.magnitude, ~0, QueryTriggerInteraction.Ignore)
+                && hit.transform.GetComponentInParent<EnemyHealth>() != enemy && !hit.transform.IsChildOf(transform))
+                continue;
+            best = point;
+            bestDistance = distance;
+        }
+        return best;
+    }
+
+    void ThrowKnife()
+    {
+        // 从手上那把刀的位置飞出去（没有就从胸口前面）
+        Vector3 origin = heldKnife != null ? heldKnife.transform.position : transform.position + Vector3.up * 1.45f + transform.forward * 0.6f;
+        Vector3 aim = knifeAimPoint ?? origin + transform.forward * 20f;
+        Vector3 toAim = aim - origin;
+        float distance = toAim.magnitude;
+        if (distance < 0.01f) { toAim = transform.forward; distance = 1f; }
+        Vector3 velocity = toAim / distance * knifeSpeed;
+        // 抵消重力：飞到目标那么远会往下掉多少，就往上抬多少
+        float flightTime = distance / knifeSpeed;
+        velocity.y += 0.5f * knifeGravity * flightTime;
+        float multiplier = stats != null ? stats.DamageMultiplier : 1f;
+        ThrowingKnife.Throw(origin, velocity, knifeGravity, current.damage * multiplier, transform, knifeBladeMaterial, knifeHandleMaterial);
+    }
+
     void GetHitBox(out Vector3 center, out Vector3 halfExtents)
     {
         center = transform.position + Vector3.up * 1f + transform.forward * (reach * 0.5f + 0.2f);
@@ -437,16 +594,28 @@ public class PlayerCombat : MonoBehaviour
             if (enemy == null || !enemy.IsAlive || enemy.Invulnerable) continue;
             if (!hitThisSwing.Add(enemy)) continue; // 一刀只打同一个敌人一次
             var ai = enemy.GetComponent<EnemyAI>();
+            Vector3 chest = transform.position + Vector3.up * 1.2f;
+            Vector3 point = hit.bounds.ClosestPoint(chest);
+            Vector3 sprayDirection = -transform.forward + Vector3.up * 0.4f;
+            bool heavy = current == heavyAttack || current == jumpAttack;
+
+            // 盾兵举着盾、从正面砍：被盾挡住，不掉血，自己被弹开一点。
+            // 盾的耐久打光会破防（重攻击消耗多），踢腿（破防招式）直接踢开盾
+            if (!current.guardBreak && ai != null && ai.CanBlockFrom(transform.position))
+            {
+                bool broke = ai.BlockHit(current.damage * multiplier * (heavy ? 1.5f : 1f));
+                hitstopTimer = current.hitstop * 0.8f;
+                GameFeel.EnemyBlocked(enemy, point, sprayDirection, current.hitstop, broke);
+                if (!broke) controller.ApplyGuardHit(-transform.forward * 3f, 0.15f); // 刀被盾弹开
+                continue;
+            }
+
             bool wasGuarding = current.guardBreak && ai != null && ai.IsGuarding;
             enemy.TakeDamage(current.damage * multiplier);
             hitstopTimer = current.hitstop;
 
             // 打击感：声音、火花、震动（打中的位置 = 敌人身上离主角胸口最近的点）
-            Vector3 chest = transform.position + Vector3.up * 1.2f;
-            Vector3 point = hit.bounds.ClosestPoint(chest);
-            Vector3 sprayDirection = -transform.forward + Vector3.up * 0.4f;
-            GameFeel.PlayerHitEnemy(enemy, point, sprayDirection, current.hitstop,
-                current == heavyAttack || current == jumpAttack, current == kick);
+            GameFeel.PlayerHitEnemy(enemy, point, sprayDirection, current.hitstop, heavy, current == kick);
 
             if (current.guardBreak && enemy.IsAlive)
             {
@@ -517,7 +686,11 @@ public class PlayerCombat : MonoBehaviour
         // 前进和攻击几乎同时按下 = 踢腿（冲刺时不算，冲刺本来就一直按着前进）
         bool kickTiming = Time.time - forwardPressedAt <= kickInputWindow && !controller.IsSprinting;
 
-        if (heavy) { buffered = AttackInput.Heavy; bufferedAt = Time.time; }
+        bool throwPressed = (keyboard != null && keyboard.fKey.wasPressedThisFrame)
+            || (gamepad != null && gamepad.buttonNorth.wasPressedThisFrame);
+
+        if (throwPressed) { buffered = AttackInput.Throw; bufferedAt = Time.time; }
+        else if (heavy) { buffered = AttackInput.Heavy; bufferedAt = Time.time; }
         else if (light) { buffered = kickTiming ? AttackInput.Kick : AttackInput.Light; bufferedAt = Time.time; }
     }
 

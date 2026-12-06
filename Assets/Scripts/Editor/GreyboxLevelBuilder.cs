@@ -9,7 +9,9 @@ using UnityEngine.Rendering;
 /// 用方块（白模）在测试场地东边（X +60）搭一个小关卡，全部放在 GreyboxLevel 下面：
 ///   篝火房间 → 窄走廊（2 个剑士，其中一个躲在侧边凹室里）→ 大厅（巨汉）
 ///   → 楼梯上高台 → 高台后面的回头路 → 捷径门（只能从回头路这边开）回到篝火房间
-///   大厅北边有一道雾门，里面是空的 Boss 房间。
+///   大厅北边有一道雾门，里面是 Boss 房间。
+///   大厅往西：骨坑（深坑上的窄桥，掉下去就死，骨头堆会爬起来）→ 北边的小教堂（第二个篝火，巨汉守着）
+///   → 小教堂楼上的上层走廊 → 大厅西北角的高台（爬梯子下到大厅）= 回到大厅的捷径。
 /// 再点一次会删掉旧的 GreyboxLevel 重新搭（可以 Ctrl+Z 撤销）。
 /// 搭完以后记得再点一次 Tools → Soul-like → Setup Enemy Animation，把新敌人换成骷髅。
 ///
@@ -25,8 +27,12 @@ public static class GreyboxLevelBuilder
     const float Wall = 0.5f;       // 墙厚
     const float StepRise = 0.25f;  // 台阶高（角色能直接走上去的高度是 0.3）
     const float StepDepth = 0.4f;  // 台阶深
+    // 地板 / 天花板往墙里伸的长度：比半个墙厚少一点点。
+    // 刚好等于半个墙厚的话，走廊天花板的端面会和隔壁房间墙的内表面在同一个平面上，
+    // 显卡分不清谁在前面，画面上会出现一条锯齿状、跟着镜头乱闪的黑条（Z-fighting）。
+    const float FloorInset = Wall * 0.5f - 0.02f;
 
-    static Material floorMat, wallMat, ceilingMat, stairMat, platformMat, doorMat, fogMat, torchMat, flameMat;
+    static Material floorMat, wallMat, ceilingMat, stairMat, platformMat, doorMat, fogMat, torchMat, flameMat, pickupMat;
 
     [MenuItem("Tools/Soul-like/Build Greybox Level")]
     static void Build()
@@ -52,6 +58,15 @@ public static class GreyboxLevelBuilder
         BuildHall(root);
         BuildReturnPassage(root);
         BuildBossRoom(root);
+        BuildPitPassage(root);
+        BuildBonePit(root);
+        BuildChapel(root);
+        BuildUpperWalkway(root);
+
+        // 两个方块的面叠在同一个平面上会一闪一闪（Z-fighting）：自动找出来，把小的那个面往里缩 1 厘米
+        var zLog = new System.Text.StringBuilder();
+        int zFixed = ZFightingFixer.Fix(root, zLog);
+        if (zFixed > 0) Debug.Log($"[Soul-like] 修了 {zFixed} 处叠在一起的面：\n{zLog}");
 
         Undo.RegisterCreatedObjectUndo(root.gameObject, "Build Greybox Level");
 
@@ -83,9 +98,10 @@ public static class GreyboxLevelBuilder
         EditorUtility.DisplayDialog("Build Greybox Level",
             "白模关卡搭好了！\n\n" +
             "接下来：\n" +
-            "1. 点 Tools → Soul-like → Setup Enemy Animation，把新敌人换成骷髅\n" +
-            "2. 按 Ctrl+S 保存场景\n" +
-            "3. 点 Play\n\n" +
+            "1. 点 Tools → Soul-like → Apply Combat Update，把新敌人换成骷髅、设置招式\n" +
+            "2. 点 Tools → Soul-like → Setup Hit Feel and Sound（骨头的受击声音和碎屑）\n" +
+            "3. 按 Ctrl+S 保存场景\n" +
+            "4. 点 Play\n\n" +
             (player != null ? "玩家已经移到篝火房间。" : "没找到玩家（Player），请先运行 Setup Test Scene。") +
             "\n想要更暗的气氛：Tools → Soul-like → Toggle Greybox Fog", "OK");
     }
@@ -183,7 +199,9 @@ public static class GreyboxLevelBuilder
             new Vector4(-1.5f, 1.5f, 0f, 4.5f),   // 走廊进来
             new Vector4(9f, 12f, 3f, 6.5f));     // 高台通往回头路
         WallX(hall, "Wall_N", 60f, -15f, 15f, 12f, new Vector4(-2f, 2f, 0f, 4.5f)); // 雾门（墙高 12，和 Boss 房一样高）
-        WallZ(hall, "Wall_W", -15f, 30f, 60f, h);
+        WallZ(hall, "Wall_W", -15f, 30f, 60f, h,
+            new Vector4(34f, 37f, 0f, 4.5f),     // 往西去骨坑
+            new Vector4(55f, 58f, 5f, 8.5f));    // 西北高台 <-> 上层走廊（从小教堂过来的捷径）
         WallZ(hall, "Wall_E", 15f, 30f, 60f, h);
 
         // 柱子（挡视线、绕着打）
@@ -198,9 +216,10 @@ public static class GreyboxLevelBuilder
         // 梯子：高台西侧（地面 0 → 高台 3），前面 x 5..8 留空
         LadderSpot(hall, "Ladder_Platform", new Vector3(8f, 0f, 34f), Vector3.right, 3f);
 
-        // 西北角高 5 的平台，只能爬梯子上去；南面前方 z 46..52 留空
+        // 西北角高 5 的平台；西墙上的洞通往上层走廊。南面前方 z 46..52 留空
+        // 梯子一开始是收起来的：要先绕骨坑 → 小教堂 → 上层走廊走一圈，从平台上把梯子踢下来，才打通捷径
         BoxMinMax(hall, "Ledge_NW", new Vector3(-15f, 0f, 52f), new Vector3(-10f, 5f, 60f), platformMat);
-        LadderSpot(hall, "Ladder_Ledge", new Vector3(-12.5f, 0f, 52f), Vector3.forward, 5f);
+        LadderSpot(hall, "Ladder_Ledge", new Vector3(-12.5f, 0f, 52f), Vector3.forward, 5f).startsRaised = true;
 
         Torch(hall, "Torch_W", new Vector3(-15f + Wall * 0.5f, 3.5f, 40f), Vector3.right);
         Torch(hall, "Torch_E", new Vector3(15f - Wall * 0.5f, 3.5f, 50f), Vector3.left);
@@ -323,15 +342,204 @@ public static class GreyboxLevelBuilder
         fight.victoryObjects = new[] { victoryBonfire };
     }
 
+    // ===================== 6. 去骨坑的过道 =====================
+    // 大厅西墙 z 34..37 的门 → x -21..-15 的短过道 → 骨坑东边的平台。
+
+    static void BuildPitPassage(Transform root)
+    {
+        var passage = Group(root, "6_PitPassage");
+        const float h = 4.5f;
+
+        Floor(passage, "Floor", -21f, -15f, 34f, 37f);
+        Ceiling(passage, "Ceiling", -21f, -15f, 34f, 37f, h);
+        WallX(passage, "Wall_S", 34f, -21f, -15f, h);
+        WallX(passage, "Wall_N", 37f, -21f, -15f, h);
+        Torch(passage, "Torch", new Vector3(-18f, 2.8f, 37f - Wall * 0.5f), Vector3.back);
+    }
+
+    // ===================== 7. 骨坑 =====================
+    // x -45..-21, z 24..50, 上面高 12，下面是 14 米深的坑（坑底有死亡区域，掉下去就死）。
+    // 能走的地方（高度都是 0）：
+    //   东平台 x -25..-21, z 31..40（从过道进来）
+    //   → 东桥（宽 1.2）往西 → 中间的石柱岛 x -38..-34, z 33..39（骨头堆）
+    //   → 北桥（宽 1.2）→ 北平台 x -41..-29, z 45..50（弓箭手 + 剑士 + 骨头堆），北墙上的门进小教堂
+    //   北平台的弓箭手在玩家过东桥、站在岛上时就开始放箭
+    //   岛往南还有一条更窄的南桥（宽 1）→ 南边的死胡同平台（剑士守着，以后放道具）
+
+    const float PitDepth = 14f;
+
+    static void BuildBonePit(Transform root)
+    {
+        var pit = Group(root, "7_BonePit");
+        const float h = 12f;
+        const float x0 = -45f, x1 = -21f, z0 = 24f, z1 = 50f;
+
+        Ceiling(pit, "Ceiling", x0, x1, z0, z1, h);
+        WallZ(pit, "Wall_E", x1, z0, z1, h, new Vector4(34f, 37f, 0f, 4.5f));    // 从过道进来
+        WallZ(pit, "Wall_W", x0, z0, z1, h);
+        WallX(pit, "Wall_S", z0, x0, x1, h);
+        WallX(pit, "Wall_N", z1, x0, x1, h, new Vector4(-37f, -33f, 0f, 4.5f));  // 小教堂的门
+
+        // 坑壁（地面以下的墙）和坑底
+        float m = Wall * 0.5f;
+        var lining = Group(pit, "PitLining");
+        BoxMinMax(lining, "Lining_E", new Vector3(x1 - m, -PitDepth, z0 - m), new Vector3(x1 + m, 0f, z1 + m), wallMat);
+        BoxMinMax(lining, "Lining_W", new Vector3(x0 - m, -PitDepth, z0 - m), new Vector3(x0 + m, 0f, z1 + m), wallMat);
+        BoxMinMax(lining, "Lining_S", new Vector3(x0 - m, -PitDepth, z0 - m), new Vector3(x1 + m, 0f, z0 + m), wallMat);
+        BoxMinMax(lining, "Lining_N", new Vector3(x0 - m, -PitDepth, z1 - m), new Vector3(x1 + m, 0f, z1 + m), wallMat);
+        BoxMinMax(pit, "PitBottom", new Vector3(x0, -PitDepth - 0.5f, z0), new Vector3(x1, -PitDepth, z1), floorMat);
+
+        // 能走的地方：平台是从坑底一直立上来的石柱，桥是薄薄的石板
+        var walk = Group(pit, "Walkways");
+        BoxMinMax(walk, "Landing_E", new Vector3(-25f, -PitDepth, 31f), new Vector3(x1, 0f, 40f), platformMat);
+        BoxMinMax(walk, "Bridge_E", new Vector3(-34f, -0.6f, 34.9f), new Vector3(-25f, 0f, 36.1f), stairMat);
+        BoxMinMax(walk, "Island", new Vector3(-38f, -PitDepth, 33f), new Vector3(-34f, 0f, 39f), platformMat);
+        BoxMinMax(walk, "Bridge_N", new Vector3(-36.6f, -0.6f, 39f), new Vector3(-35.4f, 0f, 45f), stairMat);
+        BoxMinMax(walk, "Landing_N", new Vector3(-41f, -PitDepth, 45f), new Vector3(-29f, 0f, z1), platformMat);
+        BoxMinMax(walk, "Bridge_S", new Vector3(-36.5f, -0.6f, 28f), new Vector3(-35.5f, 0f, 33f), stairMat);
+        BoxMinMax(walk, "Ledge_S", new Vector3(-40f, -PitDepth, z0), new Vector3(-32f, 0f, 28f), platformMat);
+
+        // 死亡区域：桥下 4 米以下的整个坑
+        var killZone = new GameObject("KillZone");
+        killZone.transform.SetParent(pit, false);
+        var trigger = killZone.AddComponent<BoxCollider>();
+        trigger.isTrigger = true;
+        trigger.center = new Vector3((x0 + x1) * 0.5f, (-PitDepth - 4f) * 0.5f, (z0 + z1) * 0.5f);
+        trigger.size = new Vector3(x1 - x0, PitDepth - 4f, z1 - z0);
+        killZone.AddComponent<KillZone>();
+
+        // 灯：坑底一团冷光（看得出有多深），墙上火把，岛上一盏小灯
+        NewLight(pit, "PitGlow", new Vector3(-33f, -PitDepth + 2f, 37f), new Color(0.45f, 0.55f, 0.8f), 22f, 2f);
+        NewLight(pit, "IslandLight", new Vector3(-36f, 2.2f, 36f), new Color(1f, 0.58f, 0.25f), 7f, 1.5f);
+        Torch(pit, "Torch_Door", new Vector3(x1 - Wall * 0.5f, 3f, 32f), Vector3.left);
+        Torch(pit, "Torch_ChapelL", new Vector3(-38.5f, 3f, z1 - Wall * 0.5f), Vector3.back);
+        Torch(pit, "Torch_ChapelR", new Vector3(-31.5f, 3f, z1 - Wall * 0.5f), Vector3.back);
+        Torch(pit, "Torch_S", new Vector3(-36f, 3f, z0 + Wall * 0.5f), Vector3.forward);
+
+        var enemies = Group(pit, "Enemies");
+        // 岛上的骨头堆：玩家走到东桥快到头时爬起来，在桥头打
+        BonePileEnemy(enemies, "BonePile_Island", new Vector3(-36.5f, 0f, 36f), Vector3.right, 4f);
+        // 北平台：弓箭手（西头，朝着桥）+ 站着的剑士 + 桥头装死的骨头堆
+        ArcherEnemy(enemies, "PitN", new Vector3(-40f, 0f, 48.8f), new Vector3(0.6f, 0f, -1f));
+        Enemy(enemies, false, "Swordsman_PitN", new Vector3(-31f, 0f, 47.5f), Vector3.back);
+        BonePileEnemy(enemies, "BonePile_PitN", new Vector3(-38.5f, 0f, 46.5f), Vector3.right, 3.5f);
+        // 南边死胡同：盾兵守着窄桥后面的平台（桥窄绕不过去：踢开它的盾，或者一直砍把盾打破）
+        ShieldEnemy(enemies, "PitS", new Vector3(-36f, 0f, 25.5f), Vector3.forward);
+        // 盾兵守着的奖励：回血瓶上限 +1（平台西南角）
+        Pickup(pit, "Pickup_FlaskCharge", new Vector3(-39f, 0f, 24.8f), PickupReward.FlaskCharge, 1, "FLASK CAPACITY +1");
+    }
+
+    // ===================== 8. 小教堂 =====================
+    // x -42..-28, z 50..70, 高 9。南门接骨坑北平台。巨汉守在门口，楼座上有弓箭手往下射，篝火在里面。
+    // 东北角有高 5 的楼座（x -32..-28, z 62..70），楼梯从楼座往南下来；楼座东墙的洞通上层走廊。
+
+    static void BuildChapel(Transform root)
+    {
+        var chapel = Group(root, "8_Chapel");
+        const float h = 9f;
+
+        Floor(chapel, "Floor", -42f, -28f, 50f, 70f);
+        Ceiling(chapel, "Ceiling", -42f, -28f, 50f, 70f, h);
+        WallZ(chapel, "Wall_W", -42f, 50f, 70f, h);
+        WallZ(chapel, "Wall_E", -28f, 50f, 70f, h, new Vector4(64f, 67f, 5f, 8.5f)); // 上层走廊
+        WallX(chapel, "Wall_N", 70f, -42f, -28f, h);
+        // 南墙就是骨坑的北墙（已经有门了）
+
+        // 楼座 + 楼梯 + 栏杆
+        BoxMinMax(chapel, "Balcony", new Vector3(-32f, 0f, 62f), new Vector3(-28f, 5f, 70f), platformMat);
+        Stairs(chapel, "Stairs_ToBalcony", -32f, -28f, 62f, -1f, 5f);
+        BoxMinMax(chapel, "Balcony_Rail", new Vector3(-32.15f, 5f, 62.3f), new Vector3(-31.85f, 6f, 70f), stairMat);
+
+        // 祭坛 + 雕像（西墙）
+        BoxMinMax(chapel, "Altar", new Vector3(-42f, 0f, 60f), new Vector3(-40.5f, 1.2f, 66f), platformMat);
+        BoxMinMax(chapel, "Statue", new Vector3(-41.7f, 1.2f, 62.3f), new Vector3(-40.9f, 4.2f, 63.7f), wallMat);
+
+        // 长椅（只放在西半边，东半边留给打巨汉）
+        var pews = Group(chapel, "Pews");
+        for (int i = 0; i < 3; i++)
+        {
+            float z = 53.5f + i * 2.2f;
+            BoxMinMax(pews, $"Pew_{i + 1}", new Vector3(-40f, 0f, z), new Vector3(-36.5f, 0.8f, z + 0.5f), stairMat);
+        }
+
+        // 第二个篝火：坐下时面朝祭坛
+        var bonfire = CreateBonfire(chapel, new Vector3(-37.5f, 0f, 63f), Quaternion.Euler(0f, -90f, 0f));
+        bonfire.name = "Bonfire_Chapel";
+
+        Torch(chapel, "Torch_W", new Vector3(-42f + Wall * 0.5f, 3f, 56f), Vector3.right);
+        Torch(chapel, "Torch_N", new Vector3(-37f, 3.5f, 70f - Wall * 0.5f), Vector3.back);
+        Torch(chapel, "Torch_Balcony", new Vector3(-28f - Wall * 0.5f, 6.8f, 68.5f), Vector3.left);
+        NewLight(chapel, "WindowLight", new Vector3(-35f, 7.5f, 60f), new Color(0.75f, 0.8f, 1f), 14f, 1f);
+
+        var enemies = Group(chapel, "Enemies");
+        Enemy(enemies, true, "Brute_Chapel", new Vector3(-35f, 0f, 56.5f), Vector3.back);
+        // 楼座上的弓箭手：打巨汉的时候从上面射你，上楼梯去收拾它
+        ArcherEnemy(enemies, "Balcony", new Vector3(-30f, 5f, 67f), new Vector3(-0.3f, 0f, -1f));
+    }
+
+    // ===================== 9. 上层走廊 =====================
+    // 高度 5 的走廊：小教堂楼座往东（x -28..-18, z 64..67），再往南（x -18..-15, z 55..67），
+    // 从大厅西墙上的洞（z 55..58）走到大厅西北角的高台上，爬梯子下到大厅 = 回篝火 / Boss 的捷径。
+
+    static void BuildUpperWalkway(Transform root)
+    {
+        var walkway = Group(root, "9_UpperWalkway");
+        const float y = 5f, top = 8.5f;
+        float m = Wall * 0.5f;
+
+        BoxMinMax(walkway, "Floor_A", new Vector3(-28f, y - 0.5f, 64f - m), new Vector3(-18f, y, 67f + m), floorMat);
+        BoxMinMax(walkway, "Floor_B", new Vector3(-18f, y - 0.5f, 55f - m), new Vector3(-15f, y, 67f + m), floorMat);
+        BoxMinMax(walkway, "Ceiling_A", new Vector3(-28f, top, 64f - m), new Vector3(-18f, top + 0.5f, 67f + m), ceilingMat);
+        BoxMinMax(walkway, "Ceiling_B", new Vector3(-18f, top, 55f - m), new Vector3(-15f, top + 0.5f, 67f + m), ceilingMat);
+
+        var walls = Group(walkway, "Walls");
+        WallPiece(walls, "Wall_N", true, 67f, -28f, -15f + m, y - 0.5f, top);
+        WallPiece(walls, "Wall_S_A", true, 64f, -28f, -18f + m, y - 0.5f, top);
+        WallPiece(walls, "Wall_W_B", false, -18f, 55f - m, 64f, y - 0.5f, top);
+        WallPiece(walls, "Wall_S_B", true, 55f, -18f - m, -15f, y - 0.5f, top);
+        WallPiece(walls, "Wall_E_B", false, -15f, 60f, 67f + m, y - 0.5f, top);   // 大厅墙在 z 60 以北没有了，这里补上
+
+        Torch(walkway, "Torch", new Vector3(-23f, 7.2f, 67f - Wall * 0.5f), Vector3.back);
+
+        // 拐角处的骨头堆
+        var enemies = Group(walkway, "Enemies");
+        BonePileEnemy(enemies, "BonePile_Walkway", new Vector3(-16.5f, y, 65.5f), Vector3.left, 4f);
+        // 窄走廊里的盾兵：面朝拐角（从小教堂过来的方向）；从大厅爬上来的话正好在它背后，可以背刺
+        ShieldEnemy(enemies, "Walkway", new Vector3(-16.5f, y, 60.5f), Vector3.forward);
+    }
+
     // ===================== 敌人 / 篝火 =====================
 
-    static void Enemy(Transform parent, bool brute, string name, Vector3 localPosition, Vector3 localFacing)
+    static GameObject Enemy(Transform parent, bool brute, string name, Vector3 localPosition, Vector3 localFacing)
     {
         Vector3 world = parent.TransformPoint(localPosition);
         var enemy = brute
             ? SoulLikeSceneSetup.CreateBrute(parent, name, world)
             : SoulLikeSceneSetup.CreateSwordsman(parent, name, world);
         enemy.transform.rotation = parent.rotation * Quaternion.LookRotation(localFacing);
+        return enemy;
+    }
+
+    /// <summary>弓箭手骷髅（名字前面自动加 Archer_，Apply Combat Update 按名字认）</summary>
+    static void ArcherEnemy(Transform parent, string name, Vector3 localPosition, Vector3 localFacing)
+    {
+        var enemy = SoulLikeSceneSetup.CreateArcher(parent, "Archer_" + name, parent.TransformPoint(localPosition));
+        enemy.transform.rotation = parent.rotation * Quaternion.LookRotation(localFacing);
+    }
+
+    /// <summary>盾兵骷髅（名字前面自动加 Shield_，Apply Combat Update 按名字认）</summary>
+    static void ShieldEnemy(Transform parent, string name, Vector3 localPosition, Vector3 localFacing)
+    {
+        var enemy = SoulLikeSceneSetup.CreateShieldman(parent, "Shield_" + name, parent.TransformPoint(localPosition));
+        enemy.transform.rotation = parent.rotation * Quaternion.LookRotation(localFacing);
+    }
+
+    /// <summary>骨头堆骷髅：普通剑士 + BonePile（躺着装死，走近才爬起来）</summary>
+    static void BonePileEnemy(Transform parent, string name, Vector3 localPosition, Vector3 localFacing, float wakeRange)
+    {
+        // 名字以 Swordsman 开头，Apply Combat Update 才会给它剑士的招式
+        var enemy = Enemy(parent, false, "Swordsman_" + name, localPosition, localFacing);
+        enemy.AddComponent<BonePile>().wakeRange = wakeRange;
     }
 
     /// <summary>和 Setup Test Scene 里的篝火一样，只是位置不同</summary>
@@ -405,14 +613,14 @@ public static class GreyboxLevelBuilder
     /// <summary>地板：上表面在 y = 0，往外多铺半个墙厚，和墙接上</summary>
     static void Floor(Transform parent, string name, float x0, float x1, float z0, float z1)
     {
-        float m = Wall * 0.5f;
+        float m = FloorInset;
         BoxMinMax(parent, name, new Vector3(x0 - m, -0.5f, z0 - m), new Vector3(x1 + m, 0f, z1 + m), floorMat);
     }
 
     /// <summary>天花板：挡住太阳光，让室内暗下来（相机碰到会自动拉近）</summary>
     static void Ceiling(Transform parent, string name, float x0, float x1, float z0, float z1, float height)
     {
-        float m = Wall * 0.5f;
+        float m = FloorInset;
         BoxMinMax(parent, name, new Vector3(x0 - m, height, z0 - m), new Vector3(x1 + m, height + 0.5f, z1 + m), ceilingMat);
     }
 
@@ -491,9 +699,35 @@ public static class GreyboxLevelBuilder
     }
 
     /// <summary>梯子：baseOnWall = 墙脚的位置，intoWall = 指向墙里的方向（爬梯子时角色看的方向）</summary>
-    static void LadderSpot(Transform parent, string name, Vector3 baseOnWall, Vector3 intoWall, float height)
+    static Ladder LadderSpot(Transform parent, string name, Vector3 baseOnWall, Vector3 intoWall, float height)
     {
-        LadderBuilder.CreateLadder(parent, name, baseOnWall, intoWall, height);
+        return LadderBuilder.CreateLadder(parent, name, baseOnWall, intoWall, height);
+    }
+
+    /// <summary>地上发光的道具（ItemPickup）：一个浮动的小光球 + 灯光</summary>
+    static ItemPickup Pickup(Transform parent, string name, Vector3 localPosition, PickupReward reward, int amount, string banner)
+    {
+        var root = new GameObject(name);
+        root.transform.SetParent(parent, false);
+        root.transform.localPosition = localPosition;
+
+        var glow = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        glow.name = "Glow";
+        Object.DestroyImmediate(glow.GetComponent<Collider>());
+        glow.transform.SetParent(root.transform, false);
+        glow.transform.localPosition = new Vector3(0f, 0.45f, 0f);
+        glow.transform.localScale = Vector3.one * 0.2f;
+        var renderer = glow.GetComponent<Renderer>();
+        renderer.sharedMaterial = pickupMat;
+        renderer.shadowCastingMode = ShadowCastingMode.Off;
+        NewLight(glow.transform, "Light", Vector3.zero, new Color(1f, 0.85f, 0.55f), 4f, 2f);
+
+        var pickup = root.AddComponent<ItemPickup>();
+        pickup.reward = reward;
+        pickup.amount = amount;
+        pickup.bannerText = banner;
+        pickup.glow = glow.transform;
+        return pickup;
     }
 
     /// <summary>墙上的火把：一根短棍 + 发光的小火球 + 橙色点光源（不投影，省性能）</summary>
@@ -548,6 +782,8 @@ public static class GreyboxLevelBuilder
 
         flameMat = GreyMaterial("GB_TorchFlame", new Color(1f, 0.55f, 0.15f));
         SetEmission(flameMat, new Color(1f, 0.5f, 0.12f) * 2f);
+        pickupMat = GreyMaterial("GB_Pickup", new Color(1f, 0.9f, 0.65f));
+        SetEmission(pickupMat, new Color(1f, 0.85f, 0.55f) * 2.5f);
 
         fogMat = GreyMaterial("GB_FogGate", new Color(0.85f, 0.88f, 0.95f, 0.35f));
         MakeTransparent(fogMat, new Color(0.85f, 0.88f, 0.95f, 0.35f));

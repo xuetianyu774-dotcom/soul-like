@@ -16,6 +16,8 @@ public class EnemyAttackPattern
     public float endLag = 0.6f;
     [Tooltip("Boss 用：只有进入第二阶段（血量降到一半）以后才会用这招")]
     public bool phase2Only = false;
+    [Tooltip("玩家举着盾时优先用这招（踢腿、盾击这类能破防的招）")]
+    public bool preferVsBlock = false;
     public AttackData[] hits =
     {
         new AttackData { name = "Slash", damage = 20f, windup = 0.5f, active = 0.15f, recovery = 0.6f, lunge = 0.6f,
@@ -23,7 +25,7 @@ public class EnemyAttackPattern
     };
 }
 
-public enum EnemyState { Idle, Chase, Attack, Stagger, Return }
+public enum EnemyState { Idle, Chase, Attack, Stagger, Return, Evade }
 
 /// <summary>被背刺的过程：被抓住 → 倒地 → 爬起来</summary>
 public enum DownPhase { None, Held, Down, GettingUp }
@@ -89,7 +91,13 @@ public class EnemyAI : MonoBehaviour
     public float getUpTurnSpeed = 540f;
     [Tooltip("离玩家多近就不再往前走")]
     public float stopDistance = 1.6f;
+    [Tooltip("玩家比这个还近（米）就往后退（弓箭手用，0 = 不退）")]
+    public float retreatDistance = 0f;
     public float gravity = -20f;
+    [Tooltip("自己走路时不会走下悬崖/桥边（被打飞、被踢还是会掉下去）")]
+    public bool avoidLedges = true;
+    [Tooltip("前面比脚下低多少米就算悬崖")]
+    public float ledgeDropHeight = 1.2f;
 
     [Header("攻击")]
     [Tooltip("离玩家多近才会出招")]
@@ -113,6 +121,44 @@ public class EnemyAI : MonoBehaviour
     public float getUpTime = 1.0f;
     [Tooltip("爬起来之后多久之内不能再被背刺（秒）")]
     public float backstabImmunity = 2f;
+
+    [Header("变招")]
+    [Tooltip("每一刀抬手时，有多大机率在最高处停一下再砍（骗提前翻滚）。0 = 不会")]
+    [Range(0f, 1f)] public float randomDelayChance = 0f;
+    [Tooltip("随机停顿的时间范围（秒）")]
+    public Vector2 randomDelay = new Vector2(0.25f, 0.5f);
+
+    [Header("闪避（玩家在身边出招时往后跳开）")]
+    [Tooltip("玩家在身边出招时，往后跳开的机率（0~1）。0 = 从不闪避")]
+    [Range(0f, 1f)] public float evadeChance = 0f;
+    [Tooltip("玩家离多近出招才会闪（米）")]
+    public float evadeRange = 3f;
+    public float evadeSpeed = 6.5f;
+    public float evadeDuration = 0.35f;
+    [Tooltip("闪避一次之后多久之内不会再闪（秒）")]
+    public float evadeCooldown = 3f;
+    [Tooltip("闪开之后马上反击的机率（趁玩家收招砍过来）")]
+    [Range(0f, 1f)] public float evadeCounterChance = 0.6f;
+
+    [Header("惩罚喝药")]
+    [Tooltip("玩家在附近喝药时，马上冲过去打断（不等出招冷却）")]
+    public bool punishHealing = true;
+    [Tooltip("玩家离多近喝药会被惩罚（米）")]
+    public float healPunishRange = 10f;
+
+    [Header("举盾（盾兵用，由 EnemyShield 控制什么时候举）")]
+    [Tooltip("盾能挡住正前方多大角度内的攻击（度）")]
+    public float guardAngle = 140f;
+    [Tooltip("盾的耐久：挡住的伤害累计到这么多就被打破防（重攻击算 1.5 倍）")]
+    public float guardPoise = 70f;
+    [Tooltip("盾的耐久每秒恢复多少（停止挨打 1 秒后开始恢复）")]
+    public float guardRecoverRate = 25f;
+    [Tooltip("举盾走路的速度是平时的几倍")]
+    public float guardMoveScale = 0.75f;
+    [Tooltip("挡住攻击后，用哪一招反击（招式名字）。留空 = 不反击")]
+    public string guardCounterPattern = "";
+    [Tooltip("挡住攻击后多久反击（秒）")]
+    public float guardCounterDelay = 0.2f;
 
     [Header("破防（被踢中）")]
     [Tooltip("举盾时被踢中，破防硬直多久（秒）")]
@@ -175,6 +221,15 @@ public class EnemyAI : MonoBehaviour
             return Mathf.Clamp01(RecentDamage() / knockdownDamage);
         }
     }
+    /// <summary>
+    /// 额外的出招条件（弓箭手用：射箭的招要能看到玩家、中间没有墙才会用）。
+    /// 返回 false = 这一招现在不能用。null = 没有额外条件
+    /// </summary>
+    public Func<EnemyAttackPattern, bool> PatternFilter;
+    /// <summary>正在出的这一下（没在出招时是 null）</summary>
+    public AttackData CurrentAttack => State == EnemyState.Attack && pattern != null && pattern.hits != null && hitIndex < pattern.hits.Length ? CurrentHit : null;
+    /// <summary>这一下的当前阶段已经过了多久（秒，已经乘过出招速度）</summary>
+    public float PhaseTime => phaseTimer;
     /// <summary>每一刀开始抬手时触发（动画脚本用来播放对应的攻击动作）</summary>
     public event Action<AttackData> HitStarted;
     /// <summary>每一刀真正砍下来（开始出伤害）时触发（Boss 用来放冲击波）</summary>
@@ -197,10 +252,14 @@ public class EnemyAI : MonoBehaviour
     /// <summary>跑步速度（动画脚本用来算跑步动画的播放速度）</summary>
     public float RunSpeed => moveSpeed * Mathf.Max(1f, runSpeedMultiplier);
 
-    /// <summary>正在举盾防御（以后的盾兵用）。被踢中会破防</summary>
+    /// <summary>正在举盾防御（盾兵，由 EnemyShield 设置）。被踢中、盾的耐久打光会破防</summary>
     public bool IsGuarding { get; set; }
-    /// <summary>破防次数（以后的盾兵、动画脚本可以用来播放破防动作）</summary>
+    /// <summary>破防次数（盾兵、动画脚本可以用来播放破防动作）</summary>
     public int GuardBreakCount { get; private set; }
+    /// <summary>用盾挡住攻击的次数（动画脚本用来播放盾被打中的动作）</summary>
+    public int BlockCount { get; private set; }
+    /// <summary>盾还剩多少耐久（0~1）</summary>
+    public float GuardMeter => guardPoise > 0f ? Mathf.Clamp01(1f - guardDamage / guardPoise) : 1f;
 
     static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
 
@@ -208,6 +267,8 @@ public class EnemyAI : MonoBehaviour
     EnemyHealth health;
     PlayerStats player;
     PlayerController playerController;
+    PlayerCombat playerCombat;
+    PlayerBlock playerBlock;
     Vector3 homePosition;
     Quaternion homeRotation;
     float verticalVelocity;
@@ -221,6 +282,19 @@ public class EnemyAI : MonoBehaviour
     bool hitLanded;
     float attackCooldown;
     float holdTimer;
+    float currentHold;           // 这一刀要在最高处停多久（招式表写的，或者随机变招）
+    bool endsHere;               // 这一刀打完就收手（连招最后一刀，或者随机提前收手）
+
+    // 闪避
+    float evadeTimer;
+    float evadeReadyAt;
+    Vector3 evadeDirection;
+
+    // 举盾
+    float guardDamage;
+    float lastBlockTime;
+    EnemyAttackPattern queuedPattern; // 挡住攻击后排队的反击
+    float queuedAt, queuedUntil;
 
     // 游走 / 硬直
     float strafeDirection = 1f;
@@ -258,6 +332,7 @@ public class EnemyAI : MonoBehaviour
         health.Damaged += OnDamaged;
         health.Died += OnDied;
         health.Respawned += OnRespawned;
+        if (playerCombat != null) playerCombat.AttackStarted += OnPlayerAttackStarted; // 被关掉又打开时重新订阅
     }
 
     void OnDisable()
@@ -265,15 +340,19 @@ public class EnemyAI : MonoBehaviour
         health.Damaged -= OnDamaged;
         health.Died -= OnDied;
         health.Respawned -= OnRespawned;
+        if (playerCombat != null) playerCombat.AttackStarted -= OnPlayerAttackStarted;
     }
 
     void Update()
     {
         if (!health.IsAlive) return;
-        if (player == null) player = FindAnyObjectByType<PlayerStats>();
+        if (player == null) FindPlayer();
 
         attackCooldown -= Time.deltaTime;
         if (Time.time - lastHitTime > poiseResetTime) poiseDamage = 0f;
+        // 盾的耐久：一秒没挨打就慢慢恢复
+        if (guardDamage > 0f && Time.time - lastBlockTime > 1f)
+            guardDamage = Mathf.Max(0f, guardDamage - guardRecoverRate * Time.deltaTime);
 
         Vector3 horizontal = Vector3.zero;
         switch (State)
@@ -283,8 +362,11 @@ public class EnemyAI : MonoBehaviour
             case EnemyState.Attack: horizontal = UpdateAttack(); break;
             case EnemyState.Stagger: horizontal = UpdateStagger(); break;
             case EnemyState.Return: horizontal = UpdateReturn(); break;
+            case EnemyState.Evade: horizontal = UpdateEvade(); break;
         }
 
+        // 自己走不会走下悬崖；击飞的推力是后面才加的，所以还是能把它打下去
+        if (avoidLedges && cc.isGrounded) horizontal = StopAtLedge(horizontal);
         horizontal += UpdatePush();
 
         if (cc.isGrounded && verticalVelocity < 0f) verticalVelocity = -2f;
@@ -292,6 +374,20 @@ public class EnemyAI : MonoBehaviour
         cc.Move((horizontal + Vector3.up * verticalVelocity) * Time.deltaTime);
 
         UpdateWeaponPose();
+    }
+
+    /// <summary>往前走的那个方向脚下没地了，就停住</summary>
+    Vector3 StopAtLedge(Vector3 velocity)
+    {
+        Vector3 flat = new Vector3(velocity.x, 0f, velocity.z);
+        float speed = flat.magnitude;
+        if (speed < 0.01f) return velocity;
+        Vector3 direction = flat / speed;
+        float radius = cc.radius * Mathf.Max(transform.lossyScale.x, transform.lossyScale.z);
+        Vector3 probe = transform.position + direction * (radius + 0.25f + speed * Time.deltaTime) + Vector3.up * 0.5f;
+        if (Physics.Raycast(probe, Vector3.down, 0.5f + ledgeDropHeight, ~0, QueryTriggerInteraction.Ignore))
+            return velocity;
+        return Vector3.zero;
     }
 
     // ---------- 各个状态 ----------
@@ -314,15 +410,41 @@ public class EnemyAI : MonoBehaviour
         if (Time.time < quickTurnUntil) Face(toPlayer, 20f, getUpTurnSpeed);
         else Face(toPlayer, turnSpeed);
 
-        bool facingPlayer = Vector3.Angle(transform.forward, toPlayer) <= attackFacingAngle;
+        float angle = Vector3.Angle(transform.forward, toPlayer);
+        bool facingPlayer = angle <= attackFacingAngle;
+
+        // 挡住攻击后的反击：不等冷却
+        if (queuedPattern != null && Time.time >= queuedAt)
+        {
+            if (Time.time > queuedUntil) queuedPattern = null;
+            else if (angle <= attackFacingAngle * 1.5f && InRange(queuedPattern, distance))
+            {
+                var counter = queuedPattern;
+                queuedPattern = null;
+                StartPattern(counter);
+                return Vector3.zero;
+            }
+        }
+
+        // 玩家在附近喝药：不等冷却马上出招；近战的还会跑过去打断（弓箭手站着射）
+        bool punishing = punishHealing && distance <= healPunishRange && playerController != null && playerController.IsDrinking;
+        if (punishing) attackCooldown = Mathf.Min(attackCooldown, 0f);
+        bool rush = punishing && retreatDistance <= 0f;
+
         if (attackCooldown <= 0f && facingPlayer && TryPickPattern(distance, out EnemyAttackPattern next))
         {
             StartPattern(next);
             return Vector3.zero;
         }
 
+        float speedScale = IsGuarding ? guardMoveScale : 1f; // 举着盾走得慢
+
+        // 弓箭手：玩家贴太近就往后退（不会退下悬崖，见 StopAtLedge）
+        if (retreatDistance > 0f && distance < retreatDistance)
+            return -toPlayer.normalized * moveSpeed * 0.8f;
+
         if (distance > stopDistance)
-            return toPlayer.normalized * (distance > runDistance ? RunSpeed : moveSpeed);
+            return toPlayer.normalized * (rush || distance > runDistance ? RunSpeed : moveSpeed * speedScale);
 
         // 贴近玩家但还在冷却：左右游走，时不时换方向
         if (Time.time >= strafeSwitchTime)
@@ -330,7 +452,55 @@ public class EnemyAI : MonoBehaviour
             strafeDirection = Random.value < 0.5f ? -1f : 1f;
             strafeSwitchTime = Time.time + Random.Range(1f, 2f);
         }
-        return transform.right * strafeDirection * moveSpeed * 0.5f;
+        return transform.right * strafeDirection * moveSpeed * 0.5f * speedScale;
+    }
+
+    /// <summary>往后（斜后方）跳开，一直面朝玩家</summary>
+    Vector3 UpdateEvade()
+    {
+        evadeTimer += Time.deltaTime;
+        if (PlayerAlive()) Face(FlatTo(player.transform.position), turnSpeed);
+        float t = evadeTimer / Mathf.Max(0.05f, evadeDuration);
+        if (t >= 1f)
+        {
+            State = PlayerAlive() ? EnemyState.Chase : EnemyState.Return;
+            // 趁玩家还在收招，马上砍回去
+            if (Random.value < evadeCounterChance) attackCooldown = Mathf.Min(attackCooldown, 0.05f);
+            return Vector3.zero;
+        }
+        return evadeDirection * evadeSpeed * Mathf.Lerp(1f, 0.35f, t); // 起跳快，落地慢
+    }
+
+    /// <summary>玩家出招了：离得近就有机会往后跳开</summary>
+    void OnPlayerAttackStarted(AttackData attack)
+    {
+        if (evadeChance <= 0f || State != EnemyState.Chase || Dormant || !health.IsAlive || !PlayerAlive()) return;
+        if (Time.time < evadeReadyAt || IsGuarding) return; // 举着盾的直接用盾挡
+        Vector3 toPlayer = FlatTo(player.transform.position);
+        if (toPlayer.magnitude > evadeRange * transform.lossyScale.y) return;
+        if (Random.value > evadeChance)
+        {
+            evadeReadyAt = Time.time + 0.5f; // 这次没闪，连招的下一刀还有机会
+            return;
+        }
+        evadeReadyAt = Time.time + evadeCooldown;
+        // 往后跳，随机偏左或偏右一点
+        Vector3 back = toPlayer.sqrMagnitude > 0.0001f ? -toPlayer.normalized : -transform.forward;
+        evadeDirection = Quaternion.Euler(0f, Random.Range(-40f, 40f), 0f) * back;
+        evadeTimer = 0f;
+        State = EnemyState.Evade;
+        GameFeel.Play(Sfx.Footstep, transform.position, 0.8f, 0.9f);
+    }
+
+    void FindPlayer()
+    {
+        player = FindAnyObjectByType<PlayerStats>();
+        if (player == null) return;
+        playerController = player.GetComponent<PlayerController>();
+        playerBlock = player.GetComponent<PlayerBlock>();
+        if (playerCombat != null) playerCombat.AttackStarted -= OnPlayerAttackStarted;
+        playerCombat = player.GetComponent<PlayerCombat>();
+        if (playerCombat != null) playerCombat.AttackStarted += OnPlayerAttackStarted;
     }
 
     Vector3 UpdateAttack()
@@ -342,7 +512,7 @@ public class EnemyAI : MonoBehaviour
 
         // 延迟攻击：刀举到最高处（抬手 85%）先停住一会儿，再砍下来
         IsHoldingWindup = false;
-        if (phase == AttackPhase.Windup && hit.windupHold > 0f && holdTimer < hit.windupHold && phaseTimer >= hit.windup * 0.85f)
+        if (phase == AttackPhase.Windup && currentHold > 0f && holdTimer < currentHold && phaseTimer >= hit.windup * 0.85f)
         {
             holdTimer += Time.deltaTime;
             phaseTimer = hit.windup * 0.85f;
@@ -363,26 +533,25 @@ public class EnemyAI : MonoBehaviour
                 {
                     NextPhase(AttackPhase.Active, hit.windup);
                     ActiveStarted?.Invoke(hit);
-                    // 出刀的风声：大块头的声音更低沉
+                    // 出刀的风声：大块头的声音更低沉（射箭的声音由 EnemyArcher 放）
                     float scale = transform.lossyScale.y;
-                    GameFeel.Swing(transform.position + Vector3.up * scale, scale > 1.2f || hit.damage >= 40f, 1f / Mathf.Max(0.7f, scale));
+                    if (!hit.projectile) GameFeel.Swing(transform.position + Vector3.up * scale, scale > 1.2f || hit.damage >= 40f, 1f / Mathf.Max(0.7f, scale));
                 }
                 break;
 
             case AttackPhase.Active:
                 SetWeaponTint(false);
                 velocity = transform.forward * (hit.lunge / Mathf.Max(0.01f, hit.active)) * speed;
-                CheckHitPlayer(hit);
+                if (!hit.projectile) CheckHitPlayer(hit);
                 if (phaseTimer >= hit.active) NextPhase(AttackPhase.Recovery, hit.active);
                 break;
 
             case AttackPhase.Recovery:
-                // 整套的最后一刀：收招后再加一段破绽（站着不动、不转身）
-                bool lastHit = hitIndex + 1 >= pattern.hits.Length;
-                float recovery = hit.recovery + (lastHit ? Mathf.Max(0f, pattern.endLag) : 0f);
+                // 整套的最后一刀（或者随机提前收手）：收招后再加一段破绽（站着不动、不转身）
+                float recovery = hit.recovery + (endsHere ? Mathf.Max(0f, pattern.endLag) : 0f);
                 if (phaseTimer >= recovery)
                 {
-                    if (!lastHit)
+                    if (!endsHere)
                     {
                         hitIndex++;
                         StartHit(); // 连招的下一刀
@@ -450,12 +619,28 @@ public class EnemyAI : MonoBehaviour
         picked = null;
         if (patterns == null || patterns.Length == 0) return false;
 
+        // 玩家缩在盾后面：大多数时候用能破防的招（踢腿、盾击）
+        bool vsBlock = playerBlock != null && playerBlock.IsBlocking && Random.value < 0.7f;
+        if (vsBlock)
+        {
+            int n = 0;
+            foreach (var p in patterns)
+            {
+                if (!p.preferVsBlock || (p.phase2Only && !Enraged) || !InRange(p, distance)) continue;
+                if (PatternFilter != null && !PatternFilter(p)) continue;
+                n++;
+                if (Random.Range(0, n) == 0) picked = p;
+            }
+            if (picked != null) return true;
+        }
+
         int count = 0;
         EnemyAttackPattern fallback = null;
         foreach (var p in patterns)
         {
             if (p.phase2Only && !Enraged) continue;
             if (!InRange(p, distance)) continue;
+            if (PatternFilter != null && !PatternFilter(p)) continue;
             fallback = p;
             if (p == lastPattern) continue;
             count++;
@@ -509,7 +694,21 @@ public class EnemyAI : MonoBehaviour
         phaseTimer = 0f;
         holdTimer = 0f;
         hitLanded = false;
-        HitStarted?.Invoke(CurrentHit);
+        AttackData hit = CurrentHit;
+
+        // 变招 1：随机在最高处停一下（不是每次都一样的节奏）。突进招、射箭不停
+        currentHold = hit.windupHold;
+        if (currentHold <= 0f && randomDelayChance > 0f && !hit.projectile && hit.windupLunge <= 0f && Random.value < randomDelayChance)
+            currentHold = Random.Range(randomDelay.x, randomDelay.y);
+
+        // 变招 2：连招打到一半随机收手（下一刀的 Combo End Chance）
+        endsHere = hitIndex + 1 >= pattern.hits.Length;
+        if (!endsHere)
+        {
+            float stop = pattern.hits[hitIndex + 1].comboEndChance;
+            if (stop > 0f && Random.value < stop) endsHere = true;
+        }
+        HitStarted?.Invoke(hit);
     }
 
     void NextPhase(AttackPhase next, float previousDuration)
@@ -542,7 +741,9 @@ public class EnemyAI : MonoBehaviour
             var target = col.GetComponentInParent<PlayerStats>();
             if (target == null) continue;
             // 玩家在翻滚（无敌帧）时 TakeDamage 会返回 false，这一刀还可以在后面的帧打中
-            if (target.TakeDamage(hit.damage * damageMultiplier, transform.forward * knockback))
+            // 破防招（踢腿、盾击）：玩家举着盾也会被打破防，击退也更远
+            float push = knockback * (hit.guardBreak ? 1.5f : 1f);
+            if (target.TakeDamage(hit.damage * damageMultiplier, transform.forward * push, hit.guardBreak))
                 hitLanded = true;
             return;
         }
@@ -702,10 +903,60 @@ public class EnemyAI : MonoBehaviour
         AddPoiseDamage(extraPoiseDamage);
     }
 
+    // ---------- 举盾（盾兵） ----------
+
+    /// <summary>从 attackerPosition 打过来的攻击，盾挡不挡得住（举着盾、在正面、没在出招或硬直）</summary>
+    public bool CanBlockFrom(Vector3 attackerPosition)
+    {
+        if (!IsGuarding || !health.IsAlive || Dormant || Down != DownPhase.None) return false;
+        if (State == EnemyState.Attack || State == EnemyState.Stagger) return false;
+        Vector3 toAttacker = FlatTo(attackerPosition);
+        if (toAttacker.sqrMagnitude < 0.0001f) return true;
+        return Vector3.Angle(transform.forward, toAttacker) <= guardAngle * 0.5f;
+    }
+
+    /// <summary>
+    /// 用盾挡住了一下（不掉血）。挡住的伤害累计起来，超过盾的耐久就破防。
+    /// 返回 true = 这一下把盾打破了
+    /// </summary>
+    public bool BlockHit(float damage)
+    {
+        if (!health.IsAlive) return false;
+        BlockCount++;
+        lastBlockTime = Time.time;
+        guardDamage += damage;
+        if (guardDamage >= guardPoise)
+        {
+            guardDamage = 0f;
+            IsGuarding = false;
+            GuardBreakCount++;
+            Stagger(guardBreakDuration);
+            return true;
+        }
+        Push(flinchPush * 0.6f, 0f, 0.05f); // 被砍得往后滑一点
+        if (!string.IsNullOrEmpty(guardCounterPattern)) QueuePattern(guardCounterPattern, guardCounterDelay, 1.2f);
+        return false;
+    }
+
+    /// <summary>过 delay 秒后（只要距离、角度合适）不等冷却直接出这一招；超过 window 秒还没出就算了</summary>
+    public void QueuePattern(string patternName, float delay, float window)
+    {
+        if (patterns == null) return;
+        foreach (var p in patterns)
+        {
+            if (p == null || p.name != patternName) continue;
+            queuedPattern = p;
+            queuedAt = Time.time + delay;
+            queuedUntil = queuedAt + window;
+            return;
+        }
+    }
+
     void Stagger(float duration, bool resetPoise = true)
     {
         if (resetPoise) poiseDamage = 0f;
         IsHoldingWindup = false;
+        queuedPattern = null; // 被打断了就不反击了
         SetWeaponTint(false);
         phase = AttackPhase.None;
         // 已经在硬直（比如正在被背刺）就不要把时间缩短
@@ -769,6 +1020,7 @@ public class EnemyAI : MonoBehaviour
     void OnDied()
     {
         ClearPush();
+        ClearGuard();
         recentDamage.Clear();
         Dormant = false;
         IsHoldingWindup = false;
@@ -787,6 +1039,7 @@ public class EnemyAI : MonoBehaviour
         verticalVelocity = 0f;
         poiseDamage = 0f;
         ClearPush();
+        ClearGuard();
         recentDamage.Clear();
         flinchImmuneUntil = 0f;
         knockdownImmuneUntil = 0f;
@@ -798,6 +1051,14 @@ public class EnemyAI : MonoBehaviour
         Dormant = false;
         IsHoldingWindup = false;
         backstabImmuneUntil = 0f;
+    }
+
+    void ClearGuard()
+    {
+        IsGuarding = false;
+        guardDamage = 0f;
+        queuedPattern = null;
+        evadeReadyAt = 0f;
     }
 
     // ---------- 小工具 ----------

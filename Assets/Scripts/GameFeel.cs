@@ -7,6 +7,7 @@ public enum Sfx
     SwingLight, SwingHeavy, HitBone, HitBoneHeavy, HitFlesh, HitFleshHeavy, HitMetal, HitPlayer, Block, GuardBreak, Backstab, BackstabBone, Kick, Ladder,
     Footstep, Roll, EnemyDeath, PlayerDeath, Heal, BonfireLit, Rest, DoorOpen, FogPass, Souls,
     BossRoar, Shockwave, Victory,
+    BowDraw, BowRelease, ArrowHit,
 }
 
 /// <summary>敌人身体是什么做的：决定砍中时的声音和特效</summary>
@@ -82,6 +83,7 @@ public class GameFeel : MonoBehaviour
         { Sfx.PlayerDeath, "player_death" }, { Sfx.Heal, "heal" }, { Sfx.BonfireLit, "bonfire_lit" },
         { Sfx.Rest, "rest" }, { Sfx.DoorOpen, "door_open" }, { Sfx.FogPass, "fog_pass" }, { Sfx.Souls, "souls" },
         { Sfx.BossRoar, "boss_roar" }, { Sfx.Shockwave, "shockwave" }, { Sfx.Victory, "victory" },
+        { Sfx.BowDraw, "bow_draw" }, { Sfx.BowRelease, "bow_release" }, { Sfx.ArrowHit, "arrow_hit" },
     };
 
     readonly Dictionary<Sfx, AudioClip[]> clips = new Dictionary<Sfx, AudioClip[]>();
@@ -304,6 +306,21 @@ public class GameFeel : MonoBehaviour
         Play(Sfx.GuardBreak, point, 1f);
         feel.EmitSparks(point, direction, 26, 6f);
         Shake(0.55f);
+    }
+
+    /// <summary>主角砍在敌人的盾上。broke = 这一下把盾打破了</summary>
+    public static void EnemyBlocked(EnemyHealth enemy, Vector3 point, Vector3 direction, float hitstop, bool broke)
+    {
+        var feel = Instance;
+        if (feel == null) return;
+        Play(broke ? Sfx.GuardBreak : Sfx.Block, point, 1f, broke ? 1f : 1.1f);
+        feel.EmitSparks(point, direction, broke ? 28 : 14, broke ? 6f : 4.5f);
+        Shake(broke ? 0.55f : 0.25f);
+        if (feel.freezeEnemyOnHit && enemy != null)
+        {
+            var animator = enemy.GetComponent<EnemyAnimator>();
+            if (animator != null) animator.Freeze(hitstop * 0.8f);
+        }
     }
 
     /// <summary>敌人被打倒：身体砸到地上的那一下（等倒地动作摔到地面再响）</summary>

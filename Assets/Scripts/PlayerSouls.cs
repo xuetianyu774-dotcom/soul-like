@@ -112,7 +112,10 @@ public class PlayerSouls : MonoBehaviour
 
         if (Souls > 0)
         {
-            bloodstain = Bloodstain.Spawn(transform.position, Souls, this, bloodstainMaterial);
+            // 掉坑里死的话，血迹放在掉下去之前最后站稳的地方（不然捡不回来）
+            var controller = GetComponent<PlayerController>();
+            Vector3 where = controller != null ? controller.LastSafePosition : transform.position;
+            bloodstain = Bloodstain.Spawn(where, Souls, this, bloodstainMaterial);
             Souls = 0;
         }
     }

@@ -36,6 +36,8 @@ public class PlayerHUD : MonoBehaviour
     [Tooltip("留空会自动在场景里找")]
     public PlayerHealing healing;
     public Text flaskCountText;
+    [Tooltip("飞刀数量（留空就不显示）")]
+    public Text knifeCountText;
     public Text promptText;
     public Text bannerText;
 
@@ -49,6 +51,8 @@ public class PlayerHUD : MonoBehaviour
     int promptFrame = -1;
     float bannerUntil;
     int shownCharges = -1;
+    int shownKnives = -1;
+    PlayerCombat combat;
 
     void Start()
     {
@@ -100,6 +104,16 @@ public class PlayerHUD : MonoBehaviour
         {
             shownCharges = healing.Charges;
             flaskCountText.text = shownCharges.ToString();
+        }
+
+        if (knifeCountText != null)
+        {
+            if (combat == null && stats != null) combat = stats.GetComponent<PlayerCombat>();
+            if (combat != null && shownKnives != combat.Knives)
+            {
+                shownKnives = combat.Knives;
+                knifeCountText.text = shownKnives.ToString();
+            }
         }
 
         if (souls != null && soulsText != null)

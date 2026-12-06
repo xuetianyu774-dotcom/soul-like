@@ -22,6 +22,7 @@ Unity 6（URP）で制作している三人称ソウルライク・アクショ�
 
 ### 戦闘
 - 弱攻撃 3 段コンボ、強攻撃、ダッシュ中のジャンプ攻撃、盾を崩す蹴り
+- 投げナイフ：所持数に限りあり（篝火で補充）、正面の敵を自動で狙う（弓兵の構えを中断できる）
 - 攻撃・ローリング・ガード・ダッシュでスタミナを消費、ローリングの無敵時間
 - 盾ガード（スタミナ削り、ガードブレイクあり）
 - **バックスタブ**：敵の背後から攻撃すると位置を吸着し、敵を拘束 → 刺突 → ダウン → 起き上がり
@@ -35,6 +36,9 @@ Unity 6（URP）で制作している三人称ソウルライク・アクショ�
 - **ダウン値**：短時間に一定以上のダメージを受けると後方へ吹き飛んでダウン。
   倒れるアニメーションは「体が倒れ始めるフレーム」から再生
 - 被弾材質（骨／肉／金属）によって効果音とパーティクルを切り替え
+- 敵のバリエーション：剣士（途中で止まる連撃、ランダムなディレイ、バックステップ回避＋反撃）、
+  盾兵（正面の攻撃をガード、ガード後にシールドバッシュで反撃、ガード耐久、蹴りでガード崩し）、
+  弓兵（重力のある矢、距離を取る）、巨漢。近くで回復薬を飲むと敵が一気に攻めてくる
 
 ### ボス「Bone Warden, the Ossuary King（骨の守護者）」
 - 骨の山として眠っており、プレイヤーが入るとフォグゲートが閉じて起き上がる
@@ -70,12 +74,12 @@ Unity 6（URP）で制作している三人称ソウルライク・アクショ�
 ### コード構成（`Assets/Scripts`）
 | 分類 | ファイル |
 |---|---|
-| プレイヤー | `PlayerController`, `PlayerCombat`, `PlayerBlock`, `PlayerLockOn`, `PlayerHealing`, `PlayerStats`, `PlayerSouls`, `PlayerAnimator` |
-| 敵 | `EnemyAI`, `EnemyHealth`, `EnemyAnimator`, `BossFight` |
-| ワールド | `Bonfire`, `Ladder`, `ShortcutDoor`, `FogGate`, `Bloodstain`, `WorldReset`, `DamageZone` |
+| プレイヤー | `PlayerController`, `PlayerCombat`, `PlayerBlock`, `PlayerLockOn`, `PlayerHealing`, `PlayerStats`, `PlayerSouls`, `PlayerAnimator`, `ThrowingKnife` |
+| 敵 | `EnemyAI`, `EnemyHealth`, `EnemyAnimator`, `BossFight`, `BonePile`, `EnemyArcher`, `ArcherIK`, `Arrow`, `EnemyShield` |
+| ワールド | `Bonfire`, `Ladder`, `ShortcutDoor`, `FogGate`, `Bloodstain`, `WorldReset`, `DamageZone`, `KillZone`, `ItemPickup` |
 | 演出／カメラ | `GameFeel`, `FootstepAudio`, `ThirdPersonCamera` |
 | UI | `UI/PlayerHUD`, `UI/BossHealthBar`, `UI/LevelUpMenu` |
-| エディタ拡張 | `Editor/GreyboxLevelBuilder`, `Editor/PlayerAnimationSetup`, `Editor/EnemyAnimationSetup`, `Editor/EnemyMovesets`, `Editor/GameFeelSetup` |
+| エディタ拡張 | `Editor/GreyboxLevelBuilder`, `Editor/PlayerAnimationSetup`, `Editor/EnemyAnimationSetup`, `Editor/EnemyMovesets`, `Editor/ArcherSetup`, `Editor/ShieldmanSetup`, `Editor/ZFightingFixer`, `Editor/GameFeelSetup` |
 
 ---
 
@@ -89,6 +93,7 @@ Unity 6（URP）で制作している三人称ソウルライク・アクショ�
 | 強攻撃 | Shift + 左クリック | RT / R2 |
 | ジャンプ攻撃 | ダッシュ中に強攻撃 | ダッシュ中に強攻撃 |
 | 蹴り | W と攻撃を同時に押す | スティックを前に倒すと同時に攻撃 |
+| 投げナイフ | F | Y / △ |
 | ガード | 右クリック長押し | LB / L1 長押し |
 | ローリング／ダッシュ | Space 短押し／長押し | B / ○ 短押し／長押し（ダッシュ：L3） |
 | ロックオン | Q またはホイールクリック | R3 |

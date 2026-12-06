@@ -9,6 +9,7 @@ Every sound effect and the boss music in this project are synthesized from scrat
 | `synth_hits.py` | Hit sounds by material: bone (skeletons), flesh, metal |
 | `synth_backstab.py` | Skeleton backstab: blade scraping through bone, cracks, sub impact, debris |
 | `synth_steps_pipe.py` | Footsteps on stone, climbing a metal pipe (ladder) |
+| `synth_bow.py` | Skeleton archer: bow draw creak (stick-slip friction), release, arrow hitting stone |
 | `synth_boss.py` | Boss roar, shockwave, victory gong, two-layer boss music loop (phase 1 / phase 2) |
 
 Run from this folder (Python 3, `pip install numpy scipy`):
@@ -18,6 +19,7 @@ python synth_sfx.py          "../../Assets/Resources/SFX"
 python synth_hits.py         "../../Assets/Resources/SFX"
 python synth_backstab.py     "../../Assets/Resources/SFX"
 python synth_steps_pipe.py   "../../Assets/Resources/SFX"
+python synth_bow.py          "../../Assets/Resources/SFX"
 python synth_boss.py         "../../Assets/Resources/SFX" "../../Assets/Resources/Music"
 ```
 

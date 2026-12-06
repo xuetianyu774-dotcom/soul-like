@@ -10,7 +10,9 @@ using UnityEngine;
 ///
 /// 每一刀的 animState 写的是敌人动画状态机里的名字：
 ///   Slash1 / Slash2 / Slash3 = 主角的三下轻攻击，Heavy = 主角的重攻击，Leap = 主角的跳劈，
-///   Kick = 踢腿，OwnAttack = 骷髅模型自带的攻击。
+///   Kick = 踢腿，OwnAttack = 骷髅模型自带的攻击，
+///   SlashB / SlashD / SlashE / AttackB / ShieldBash = 只有敌人用的 Mixamo 动作（见 EnemyAnimationSetup）。
+/// 名字以 Shield 开头的敌人是盾兵（会自动加上 EnemyShield）。
 /// windup / active / recovery 只是默认值，运行 Setup Enemy Animation 后会按动作重新算。
 /// </summary>
 public static class EnemyMovesets
@@ -18,14 +20,28 @@ public static class EnemyMovesets
     [MenuItem("Tools/Soul-like/Apply Combat Update")]
     static void ApplyCombatUpdate()
     {
-        int swordsmen = 0, brutes = 0;
+        int swordsmen = 0, brutes = 0, archers = 0, shieldmen = 0;
         foreach (var ai in Object.FindObjectsByType<EnemyAI>(FindObjectsInactive.Include, FindObjectsSortMode.None))
         {
             if (EditorUtility.IsPersistent(ai)) continue;
-            // 只改剑士和巨汉，以后加的别的敌人（弓箭手、盾兵）不会被覆盖
+            // 按名字认敌人种类；名字不认识的敌人不会被覆盖
             if (ai.name.StartsWith("Boss")) { Undo.RecordObject(ai, "Apply Boss Moveset"); ApplyBoss(ai); }
+            else if (ai.name.StartsWith("Shield"))
+            {
+                Undo.RecordObject(ai, "Apply Shieldman Moveset");
+                if (ai.GetComponent<EnemyShield>() == null) Undo.AddComponent<EnemyShield>(ai.gameObject);
+                ApplyShieldman(ai);
+                shieldmen++;
+            }
             else if (ai.name.StartsWith("Brute")) { Undo.RecordObject(ai, "Apply Brute Moveset"); ApplyBrute(ai); brutes++; }
             else if (ai.name.StartsWith("Swordsman")) { Undo.RecordObject(ai, "Apply Swordsman Moveset"); ApplySwordsman(ai); swordsmen++; }
+            else if (ai.name.StartsWith("Archer"))
+            {
+                Undo.RecordObject(ai, "Apply Archer Moveset");
+                if (ai.GetComponent<EnemyArcher>() == null) Undo.AddComponent<EnemyArcher>(ai.gameObject);
+                ApplyArcher(ai);
+                archers++;
+            }
             else continue;
             EditorUtility.SetDirty(ai);
         }
@@ -38,10 +54,11 @@ public static class EnemyMovesets
             if (Mathf.Approximately(combat.backstabAngle, 100f) || Mathf.Approximately(combat.backstabAngle, 120f)) combat.backstabAngle = 140f;
             EditorUtility.SetDirty(combat);
         }
+        SoulLikeSceneSetup.SetupThrowingKnives(); // 主角的飞刀：材质、屏幕左下角的数量
         EditorSceneManager.MarkSceneDirty(EditorSceneManager.GetActiveScene());
 
         EditorUtility.DisplayDialog("Apply Combat Update",
-            $"已更新招式和受击 / 倒地数值：剑士 {swordsmen} 个，巨汉 {brutes} 个（Boss 也一起更新了）。\n\n" +
+            $"已更新招式和受击 / 倒地数值：剑士 {swordsmen} 个，盾兵 {shieldmen} 个，巨汉 {brutes} 个，弓箭手 {archers} 个（Boss 也一起更新了）。\n\n" +
             "点 OK 后会自动依次运行：\n" +
             "1. Setup Player Animation（导入踢腿动作）\n" +
             "2. Setup Enemy Animation（给新招式配动作）\n" +
@@ -51,9 +68,22 @@ public static class EnemyMovesets
         EditorApplication.ExecuteMenuItem("Tools/Soul-like/Setup Enemy Animation");
     }
 
-    /// <summary>剑士：快，招式多，有连招、踢腿接砍、远距离飞扑</summary>
+    /// <summary>
+    /// 剑士：快，招式多，有连招、踢腿接砍、远距离飞扑。
+    /// 会变招：连招随机打到一半收手、偶尔举刀停一下再砍；玩家在身边出招时有时往后跳开再反击；
+    /// 玩家举盾时多用踢腿；玩家在附近喝药会冲过来打断。
+    /// </summary>
     internal static void ApplySwordsman(EnemyAI ai)
     {
+        ai.evadeChance = 0.3f;
+        ai.evadeRange = 3f;
+        ai.evadeCooldown = 3.5f;
+        ai.evadeCounterChance = 0.6f;
+        ai.randomDelayChance = 0.2f;
+        ai.randomDelay = new Vector2(0.25f, 0.5f);
+        ai.punishHealing = true;
+        ai.healPunishRange = 10f;
+        ai.guardCounterPattern = "";
         ai.maxTurnSpeed = 200f;
         // 受击：每一下都会被打出受击动作；3 秒内挨 65 伤害（轻攻击三连）就倒地
         ai.hitReaction = HitReaction.Always;
@@ -69,21 +99,188 @@ public static class EnemyMovesets
         {
             Pattern("Single Slash", 0.6f,
                 Hit("Slash", "Slash1", 20f, 0.6f)),
+            Pattern("Swift Slash", 0.6f, // 只有敌人用的动作 slash (2)
+                Hit("Swift Slash", "SlashB", 18f, 0.6f)),
             Pattern("Double Slash", 0.7f,
                 Hit("Slash 1", "Slash1", 18f, 0.5f),
                 Hit("Slash 2", "Slash2", 18f, 0.6f)),
-            Pattern("Triple Combo", 1.0f, // 三连砍，最后一下最重，打完破绽最大
+            Pattern("Triple Combo", 1.0f, // 三连砍，最后一下最重，打完破绽最大；有时只砍一两下就收手
                 Hit("Slash 1", "Slash1", 16f, 0.4f),
-                Hit("Slash 2", "Slash2", 16f, 0.4f),
-                Hit("Finisher", "Slash3", 26f, 0.9f)),
-            Pattern("Kick Into Slash", 0.8f, // 先踢一脚（举盾挡也会被踢开），再接重砍
-                Hit("Kick", "Kick", 10f, 0.3f),
-                Hit("Heavy Slash", "Heavy", 24f, 0.7f)),
+                MayStop(Hit("Slash 2", "Slash2", 16f, 0.4f), 0.2f),
+                MayStop(Hit("Finisher", "Slash3", 26f, 0.9f), 0.3f)),
+            Pattern("Cross Combo", 0.8f, // 只有敌人用的动作 slash (4) → slash (5)
+                Hit("Cross 1", "SlashD", 18f, 0.5f),
+                MayStop(Hit("Cross 2", "SlashE", 20f, 0.6f), 0.3f)),
+            Prefer(Pattern("Kick Into Slash", 0.8f, // 先踢一脚（举盾挡也会被踢开），再接重砍
+                Kick(10f, 0.3f),
+                MayStop(Hit("Heavy Slash", "Heavy", 24f, 0.7f), 0.25f))),
+            Pattern("Overhead Chop", 0.8f, // 只有敌人用的动作 attack (2)
+                Hit("Chop", "AttackB", 26f, 0.6f, new Vector3(-80f, 0f, 0f), new Vector3(70f, 0f, 0f))),
             Pattern("Thrust", 0.6f,
                 Hit("Thrust", "OwnAttack", 22f, 0.8f)),
             Ranged(Pattern("Leaping Slash", 0.5f, // 离得稍远、冲过去够得着时飞扑过来
                 LeapHit("Leap", 26f, 3.5f)), 3.5f),
         };
+    }
+
+    /// <summary>
+    /// 盾兵：慢、血厚，追玩家时一直举着盾（EnemyShield）。
+    ///   正面砍它会被盾挡住（不掉血），挡住后马上用盾砸回来（Shield Bash，能打破玩家的盾）。
+    ///   打法：踢腿直接踢开盾；绕到侧面 / 背后砍；等它出招（盾放下）再砍；或者一直砍把盾的耐久打光。
+    /// </summary>
+    internal static void ApplyShieldman(EnemyAI ai)
+    {
+        ai.maxTurnSpeed = 150f;    // 转身比剑士慢，绕到侧面能砍到
+        ai.hitReaction = HitReaction.NotWhileAttacking;
+        ai.flinchDuration = 0.45f;
+        ai.flinchCooldown = 1f;
+        ai.knockdownDamage = 90f;
+        ai.knockdownWindow = 3f;
+        ai.knockdownImmunity = 4f;
+        ai.knockdownLaunch = 7f;
+        ai.knockdownLift = 2.8f;
+        ai.flinchPush = 1.6f;
+
+        ai.moveSpeed = 2.8f;
+        ai.runDistance = 7f;
+        ai.stopDistance = 1.8f;
+        ai.attackRange = 2.2f;
+        ai.minAttackCooldown = 1.6f; // 不急着出招，等玩家先砍
+        ai.maxAttackCooldown = 3f;
+
+        ai.guardAngle = 140f;
+        ai.guardPoise = 70f;       // 大约挡 3 下轻攻击、2 下重攻击就破防
+        ai.guardRecoverRate = 25f;
+        ai.guardMoveScale = 0.75f;
+        ai.guardBreakDuration = 1.8f;
+        ai.guardCounterPattern = "Shield Bash";
+        ai.guardCounterDelay = 0.15f;
+
+        ai.evadeChance = 0f;       // 不闪，用盾挡
+        ai.randomDelayChance = 0.15f;
+        ai.randomDelay = new Vector2(0.3f, 0.5f);
+        ai.punishHealing = true;
+        ai.healPunishRange = 8f;
+
+        ai.patterns = new[]
+        {
+            Prefer(Pattern("Shield Bash", 0.6f, // 用盾往前砸：伤害低，能打破玩家的盾，击退远
+                Bash(12f, 0.6f))),
+            Pattern("Shield Thrust", 0.7f, // 躲在盾后面往前捅
+                Hit("Thrust", "OwnAttack", 22f, 0.7f)),
+            Pattern("Overhead Slash", 0.9f,
+                Hit("Overhead", "Heavy", 28f, 0.7f, new Vector3(-80f, 0f, 0f), new Vector3(70f, 0f, 0f))),
+            Pattern("Bash Into Slash", 0.8f,
+                Bash(10f, 0.5f),
+                MayStop(Hit("Slash", "SlashB", 20f, 0.6f), 0.3f)),
+            Pattern("Swift Slash", 0.6f,
+                Hit("Swift Slash", "SlashB", 18f, 0.6f)),
+        };
+    }
+
+    /// <summary>踢腿：破防招，玩家举着盾也会被踢开</summary>
+    static AttackData Kick(float damage, float lunge)
+    {
+        var hit = Hit("Kick", "Kick", damage, lunge);
+        hit.guardBreak = true;
+        return hit;
+    }
+
+    /// <summary>盾击：破防招（用左手的盾往前砸）</summary>
+    static AttackData Bash(float damage, float lunge)
+    {
+        var hit = Hit("Shield Bash", "ShieldBash", damage, lunge);
+        hit.guardBreak = true;
+        return hit;
+    }
+
+    static AttackData Named(AttackData hit, string name)
+    {
+        hit.name = name;
+        return hit;
+    }
+
+    /// <summary>连招打到这一下之前，有 chance 的机率收手（不是每次都打完整套）</summary>
+    static AttackData MayStop(AttackData hit, float chance)
+    {
+        hit.comboEndChance = chance;
+        return hit;
+    }
+
+    /// <summary>玩家举盾时优先用这一招</summary>
+    static EnemyAttackPattern Prefer(EnemyAttackPattern pattern)
+    {
+        pattern.preferVsBlock = true;
+        return pattern;
+    }
+
+    /// <summary>
+    /// 弓箭手：保持距离射箭，玩家贴近就往后退，太近了踢一脚把玩家踢开。血少，每一下都会被打出受击。
+    ///   Aimed Shot  慢慢拉满再射，伤害高
+    ///   Snap Shot   拉一半就射（中距离）
+    ///   Held Shot   拉满后停住一会儿再放，专门骗提前翻滚
+    ///   Double Shot 连射两箭
+    /// 射箭的抬手时间就是拉弓的时间（没有专门动作，Setup Enemy Animation 不会改它）
+    /// </summary>
+    internal static void ApplyArcher(EnemyAI ai)
+    {
+        ai.maxTurnSpeed = 220f;
+        ai.hitReaction = HitReaction.Always;
+        ai.flinchDuration = 0.5f;
+        ai.flinchCooldown = 0f;
+        ai.knockdownDamage = 45f;
+        ai.knockdownWindow = 3f;
+        ai.knockdownImmunity = 3f;
+        ai.knockdownLaunch = 8.5f;
+        ai.knockdownLift = 3.4f;
+        ai.flinchPush = 2.2f;
+
+        ai.moveSpeed = 3f;
+        ai.runDistance = 14f;      // 很少跑，一般是走着找射击位置
+        ai.stopDistance = 9f;      // 走到离玩家 9 米就站住射
+        ai.retreatDistance = 4f;   // 玩家贴到 4 米以内就往后退
+        ai.detectRange = 18f;
+        ai.loseRange = 28f;
+        ai.viewAngle = 140f;
+        ai.attackRange = 2f;       // 踢腿的距离
+        ai.attackFacingAngle = 20f;
+        ai.windupTurnSpeed = 4f;   // 拉弓时慢慢跟着玩家转
+        ai.reach = 1.6f;
+        ai.width = 1.4f;
+        ai.knockback = 7f;         // 踢一脚把玩家踢开，再拉开距离
+        ai.minAttackCooldown = 1.3f;
+        ai.maxAttackCooldown = 2.6f;
+        ai.punishHealing = true;    // 玩家喝药时马上射一箭（不会跑过去）
+        ai.healPunishRange = 22f;
+        ai.evadeChance = 0f;
+        ai.randomDelayChance = 0f;
+        ai.guardCounterPattern = "";
+
+        ai.patterns = new[]
+        {
+            Within(Pattern("Aimed Shot", 0.5f, Shot(24f, 1.3f, 0.6f)), 3.5f, 22f),
+            Within(Pattern("Snap Shot", 0.7f, Shot(16f, 0.7f, 0.5f)), 3.5f, 14f),
+            Within(Pattern("Held Shot", 0.5f, Delayed(Shot(26f, 1.0f, 0.6f), 0.8f)), 5f, 22f),
+            Within(Pattern("Double Shot", 0.8f, Shot(16f, 0.9f, 0.25f), Shot(16f, 0.6f, 0.6f)), 6f, 18f),
+            Pattern("Kick Away", 0.4f, Kick(10f, 0.3f)),
+        };
+    }
+
+    /// <summary>射一箭：windup = 搭箭 + 拉弓的时间</summary>
+    static AttackData Shot(float damage, float windup, float recovery)
+    {
+        return new AttackData
+        {
+            name = "Arrow", animState = "", damage = damage, projectile = true,
+            windup = windup, active = 0.05f, recovery = recovery, lunge = 0f,
+        };
+    }
+
+    static EnemyAttackPattern Within(EnemyAttackPattern pattern, float minRange, float maxRange)
+    {
+        pattern.minRange = minRange;
+        pattern.maxRange = maxRange;
+        return pattern;
     }
 
     /// <summary>巨汉：慢，伤害高，打完破绽大；离得远会跳起来砸</summary>
@@ -100,6 +297,8 @@ public static class EnemyMovesets
         ai.knockdownLaunch = 6.5f; // 体型大（缩放 1.4），实际会飞得近一点
         ai.knockdownLift = 2.8f;
         ai.flinchPush = 1.2f;
+        ai.randomDelayChance = 0.2f; // 偶尔举着刀停一下再砸
+        ai.randomDelay = new Vector2(0.3f, 0.6f);
         ai.patterns = new[]
         {
             Pattern("Overhead Slam", 1.0f,
@@ -110,7 +309,7 @@ public static class EnemyMovesets
                 Hit("Sweep", "Slash1", 30f, 0.4f, new Vector3(15f, 100f, 0f), new Vector3(15f, -100f, 0f)),
                 Hit("Slam", "Heavy", 45f, 1.0f, new Vector3(-80f, 0f, 0f), new Vector3(70f, 0f, 0f))),
             Pattern("Stomp Kick", 0.8f,
-                Hit("Kick", "Kick", 25f, 0.5f)),
+                Kick(25f, 0.5f)),
             Ranged(Pattern("Leap Slam", 0.6f, // 跳起来砸
                 LeapHit("Leap", 50f, 4f)), 3f),
         };
@@ -147,7 +346,7 @@ public static class EnemyMovesets
             Pattern("Wide Sweep", 0.9f,
                 Hit("Sweep", "OwnAttack", 35f, 0.6f, sweepStart, sweepEnd)),
             Pattern("Stomp", 0.7f,
-                Hit("Stomp", "Kick", 25f, 0.4f)),
+                Named(Kick(25f, 0.4f), "Stomp")),
             Ranged(Pattern("Leap Smash", 1.2f,
                 LeapHit("Leap Smash", 50f, 6f)), 2.5f),
 

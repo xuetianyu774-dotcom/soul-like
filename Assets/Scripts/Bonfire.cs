@@ -218,7 +218,7 @@ public class Bonfire : MonoBehaviour
             var health = ai.GetComponent<EnemyHealth>();
             if (health != null && !health.IsAlive) continue;
             if (Vector3.Distance(ai.transform.position, transform.position) > enemyCheckRange) continue;
-            if (ai.State == EnemyState.Chase || ai.State == EnemyState.Attack || ai.State == EnemyState.Stagger)
+            if (ai.State == EnemyState.Chase || ai.State == EnemyState.Attack || ai.State == EnemyState.Stagger || ai.State == EnemyState.Evade)
                 return true;
         }
         return false;

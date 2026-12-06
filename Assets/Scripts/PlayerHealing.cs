@@ -157,6 +157,13 @@ public class PlayerHealing : MonoBehaviour
         Finish();
     }
 
+    /// <summary>回血瓶上限 +amount（捡到道具时调用），这次也多给 amount 瓶</summary>
+    public void AddMaxCharges(int amount)
+    {
+        maxCharges += amount;
+        Charges = Mathf.Min(maxCharges, Charges + amount);
+    }
+
     /// <summary>补满回血瓶（篝火休息、死亡复活时调用）</summary>
     public void Refill()
     {

@@ -42,6 +42,14 @@ public class EnemyAnimator : MonoBehaviour
     [Range(0f, 0.95f)]
     public float knockdownStartTime = 0.38f;
 
+    [Header("举盾（盾兵）")]
+    [Tooltip("举盾 / 放下盾的过渡时间（秒）")]
+    public float guardBlendTime = 0.15f;
+    [Tooltip("上半身举盾层的名字（Setup Enemy Animation 会建好）")]
+    public string guardLayer = "Guard";
+    [Tooltip("盾被砍中时播放的动作（举盾层里的状态名）")]
+    public string guardHitState = "BlockHit";
+
     enum Mode { Locomotion, Attack, Hit, Dead }
 
     static readonly int MoveX = Animator.StringToHash("MoveX");
@@ -91,6 +99,31 @@ public class EnemyAnimator : MonoBehaviour
         animator.SetFloat(ActionSpeed, attackAnimSpeed * Mathf.Max(0.1f, ai.actionSpeed));
         UpdateLocomotionParameters();
         UpdateMode();
+        UpdateGuard();
+    }
+
+    int guardLayerIndex = -2; // -2 = 还没找，-1 = 没有这一层
+    float guardWeight;
+    int lastBlockCount;
+
+    /// <summary>上半身举盾：举盾时把举盾层慢慢调到 1，盾被砍中时播放挡格动作</summary>
+    void UpdateGuard()
+    {
+        if (guardLayerIndex == -2) guardLayerIndex = animator.GetLayerIndex(guardLayer);
+        if (guardLayerIndex < 0) return;
+
+        bool guarding = ai.IsGuarding && health != null && health.IsAlive;
+        float target = guarding ? 1f : 0f;
+        float step = Time.deltaTime / Mathf.Max(0.01f, guardBlendTime);
+        guardWeight = Mathf.MoveTowards(guardWeight, target, step);
+        animator.SetLayerWeight(guardLayerIndex, guardWeight);
+
+        if (ai.BlockCount != lastBlockCount)
+        {
+            lastBlockCount = ai.BlockCount;
+            int hash = Animator.StringToHash(guardHitState);
+            if (animator.HasState(guardLayerIndex, hash)) animator.CrossFadeInFixedTime(hash, 0.05f, guardLayerIndex, 0f);
+        }
     }
 
     void UpdateLocomotionParameters()

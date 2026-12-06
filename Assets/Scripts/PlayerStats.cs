@@ -75,8 +75,9 @@ public class PlayerStats : MonoBehaviour
     /// <summary>
     /// 受到伤害。返回 true 表示真的打中了，false 表示被无敌帧躲掉或已经死了。
     /// knockback：把玩家往哪个方向击退（速度，米/秒），不需要就不填。
+    /// guardBreak：破防招式（敌人的踢腿、盾击）：举着盾挡住了也会被打破防。
     /// </summary>
-    public bool TakeDamage(float amount, Vector3 knockback = default)
+    public bool TakeDamage(float amount, Vector3 knockback = default, bool guardBreak = false)
     {
         if (IsDead) return false;
         if (controller != null && controller.IsRolling) return false; // 无敌帧
@@ -88,7 +89,7 @@ public class PlayerStats : MonoBehaviour
         {
             blocked = true;
             float staminaCost = amount * block.staminaPerDamage;
-            guardBroken = staminaCost > Stamina; // 体力不够扣 → 破防
+            guardBroken = guardBreak || staminaCost > Stamina; // 体力不够扣，或者被踢 → 破防
             UseStamina(staminaCost);
             amount *= 1f - block.damageReduction;
             block.OnBlocked(guardBroken);
@@ -151,6 +152,7 @@ public class PlayerStats : MonoBehaviour
     {
         Health = maxHealth;
         Stamina = maxStamina;
+        if (combat != null) combat.RefillKnives(); // 飞刀也补满（篝火休息、死亡复活都会调用这里）
     }
 
     /// <summary>修改血量和体力上限（升级时调用）</summary>

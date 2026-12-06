@@ -58,6 +58,9 @@ public class PlayerController : MonoBehaviour
     /// <summary>是否正在冲刺</summary>
     public bool IsSprinting { get; private set; }
 
+    /// <summary>最后一次稳稳站在地上的位置（掉坑摔死时，血迹放在这里，而不是坑底）</summary>
+    public Vector3 LastSafePosition { get; private set; }
+
     /// <summary>当前按的移动方向（已换算成相对相机，世界坐标）。没按就是零。</summary>
     public Vector3 MoveInputDirection { get; private set; }
 
@@ -106,6 +109,7 @@ public class PlayerController : MonoBehaviour
     void Awake()
     {
         controller = GetComponent<CharacterController>();
+        LastSafePosition = transform.position;
         stats = GetComponent<PlayerStats>();
         lockOn = GetComponent<PlayerLockOn>();
         combat = GetComponent<PlayerCombat>();
@@ -256,6 +260,10 @@ public class PlayerController : MonoBehaviour
                 stats.TakeTrueDamage(stats.maxHealth * (height - safeFallHeight) / (lethalFallHeight - safeFallHeight));
         }
         wasGrounded = grounded;
+
+        // 脚下真的有地（不是站在边缘、身体一半悬空）才记下来
+        if (grounded && Physics.Raycast(transform.position + Vector3.up * 0.3f, Vector3.down, 0.8f, ~0, QueryTriggerInteraction.Ignore))
+            LastSafePosition = transform.position;
 
         if (!dead && stats != null && y < killHeight) stats.Kill();
     }

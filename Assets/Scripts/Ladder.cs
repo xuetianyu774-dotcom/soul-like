@@ -32,8 +32,22 @@ public class Ladder : MonoBehaviour
     [Tooltip("翻上平台用几秒（Setup Player Animation 会按这个时间调整翻上去的动作速度）")]
     public float climbOverTime = DefaultClimbOverTime;
 
+    [Header("捷径梯子")]
+    [Tooltip("一开始是收起来的（平放在平台上），只能从平台上按 E 把它踢下去；放下后一直放着（死了、休息都不会收回去）")]
+    public bool startsRaised = false;
+    [Tooltip("梯子倒下去用多久（秒）")]
+    public float dropDuration = 0.7f;
+
     /// <summary>翻上平台默认用的时间（秒），动画设置工具也用这个值</summary>
     public const float DefaultClimbOverTime = 1.6f;
+
+    /// <summary>梯子是不是放下来了（能爬）</summary>
+    public bool IsLowered { get; private set; } = true;
+
+    Transform visual;
+    Vector3 visualHinge;   // 梯子倒下时绕着转的那个点（平台边上，梯子的顶端）
+    float dropProgress = 1f;
+    bool kickLocked;
 
     /// <summary>玩家正在用的梯子（同一时间只有一个）</summary>
     public static Ladder Active { get; private set; }
@@ -90,6 +104,19 @@ public class Ladder : MonoBehaviour
         }
     }
 
+    void Awake()
+    {
+        visual = transform.Find("Visual");
+        // 铰链在梯子顶端、梯子离墙的那一层，稍微高出平台一点（平放时不会陷进地面）
+        visualHinge = new Vector3(0f, height + 0.16f, -0.12f);
+        if (startsRaised)
+        {
+            IsLowered = false;
+            dropProgress = 0f;
+            ApplyDropPose();
+        }
+    }
+
     void Update()
     {
         if (player == null)
@@ -102,6 +129,18 @@ public class Ladder : MonoBehaviour
             playerAnimator = player.GetComponent<PlayerAnimator>();
         }
         if (hud == null) hud = FindAnyObjectByType<PlayerHUD>();
+
+        // 收起来的梯子：只能从上面踢下去
+        if (!IsLowered)
+        {
+            CheckKickDown();
+            return;
+        }
+        if (dropProgress < 1f)
+        {
+            UpdateDrop();
+            return;
+        }
 
         if (state == State.None)
         {
@@ -119,6 +158,63 @@ public class Ladder : MonoBehaviour
         if (state == State.Climbing) UpdateClimbing();
         else if (state == State.Leaving && followClip) UpdateClimbOver();
         else UpdatePath();
+    }
+
+    // ===================== 捷径：把梯子踢下去 =====================
+
+    void CheckKickDown()
+    {
+        if (player.IsDead || InputBlocker.Blocked || controller == null || playerCC == null) return;
+        if (controller.ControlLocked || controller.IsRolling || controller.IsStunned || controller.IsDrinking) return;
+        if (combat != null && combat.IsAttacking) return;
+
+        Vector3 feet = player.transform.position;
+        bool atBottom = FlatDistance(feet, ClimbPoint(0f)) <= interactRange + 0.5f && Mathf.Abs(feet.y - transform.position.y) < 0.6f;
+        bool atTop = FlatDistance(feet, TopStand) <= interactRange + 0.5f && Mathf.Abs(feet.y - TopY) < 0.6f;
+        if (atBottom)
+        {
+            if (hud != null) hud.ShowPrompt("The ladder has been pulled up");
+            return;
+        }
+        if (!atTop || !playerCC.isGrounded) return;
+
+        if (hud != null) hud.ShowPrompt("[E] Kick the ladder down");
+        if (!InteractPressed()) return;
+
+        IsLowered = true;
+        dropProgress = -0.4f; // 负数 = 等脚踢到梯子再开始倒
+        // 面朝平台边踢一脚（踢的时候不能动，动作由这里播放）
+        player.transform.rotation = Quaternion.LookRotation(-Forward);
+        controller.ControlLocked = true;
+        kickLocked = true;
+        if (playerAnimator != null) playerAnimator.PlayAction("Kick", 0.1f);
+        GameFeel.Play(Sfx.Kick, TopStand + Vector3.up, 0.9f);
+    }
+
+    /// <summary>梯子绕着平台边倒下去，越倒越快，最后砸在墙上</summary>
+    void UpdateDrop()
+    {
+        dropProgress = Mathf.Min(1f, dropProgress + Time.deltaTime / Mathf.Max(0.05f, dropDuration));
+        ApplyDropPose();
+        if (dropProgress >= 1f)
+        {
+            if (kickLocked && controller != null) controller.ControlLocked = false;
+            kickLocked = false;
+            GameFeel.Play(Sfx.DoorOpen, transform.position + Vector3.up * height * 0.5f, 1f, 1.3f);
+            GameFeel.Shake(0.3f);
+            if (hud != null) hud.ShowBanner("SHORTCUT OPENED", 2f);
+        }
+    }
+
+    /// <summary>dropProgress = 0：平放在平台上；1：竖着挂在墙上（正常的梯子）</summary>
+    void ApplyDropPose()
+    {
+        if (visual == null) return;
+        float p = Mathf.Clamp01(dropProgress);
+        float t = p * p; // 先慢后快，像倒下去
+        Quaternion rotation = Quaternion.Euler(Mathf.Lerp(-90f, 0f, t), 0f, 0f);
+        visual.localRotation = rotation;
+        visual.localPosition = visualHinge - rotation * visualHinge;
     }
 
     // ===================== 上梯子 =====================

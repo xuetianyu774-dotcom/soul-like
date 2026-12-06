@@ -185,6 +185,7 @@ public static class SoulLikeSceneSetup
             CreateHealingAndPromptUI(hud);
         if (hud != null && hud.soulsText == null)
             CreateSoulsCounter(hud);
+        SetupThrowingKnives();
         if (hud != null && hud.GetComponent<LevelUpMenu>() == null)
             CreateLevelUpMenu(hud);
 
@@ -340,6 +341,36 @@ public static class SoulLikeSceneSetup
         EditorUtility.SetDirty(hud);
     }
 
+    /// <summary>
+    /// 飞刀：主角的飞刀材质 + 左下角回血瓶上面的飞刀数量（已经有了就不重复建）。
+    /// Setup Test Scene 和 Apply Combat Update 都会调用
+    /// </summary>
+    internal static void SetupThrowingKnives()
+    {
+        foreach (var combat in Object.FindObjectsByType<PlayerCombat>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            Undo.RecordObject(combat, "Setup Throwing Knives");
+            if (combat.knifeBladeMaterial == null) combat.knifeBladeMaterial = GetOrCreateMaterial("KnifeBlade", new Color(0.72f, 0.73f, 0.76f));
+            if (combat.knifeHandleMaterial == null) combat.knifeHandleMaterial = GetOrCreateMaterial("KnifeHandle", new Color(0.18f, 0.12f, 0.08f));
+            EditorUtility.SetDirty(combat);
+        }
+
+        var hud = Object.FindAnyObjectByType<PlayerHUD>();
+        if (hud == null || hud.knifeCountText != null) return;
+        Undo.RecordObject(hud, "Create Knife Counter");
+        // 回血瓶图标上面：一个细长的灰色方块代表飞刀（斜着放），旁边是数量
+        var icon = NewUIObject("KnifeIcon", hud.transform);
+        icon.anchorMin = icon.anchorMax = icon.pivot = Vector2.zero;
+        icon.anchoredPosition = new Vector2(55f, 100f);
+        icon.sizeDelta = new Vector2(12f, 44f);
+        icon.localRotation = Quaternion.Euler(0f, 0f, -35f);
+        icon.gameObject.AddComponent<Image>().color = new Color(0.78f, 0.8f, 0.85f);
+        Undo.RegisterCreatedObjectUndo(icon.gameObject, "Create Knife Icon");
+        hud.knifeCountText = CreateText(hud.transform, "KnifeCount", Vector2.zero, Vector2.zero,
+            new Vector2(95f, 96f), new Vector2(100f, 60f), 34, TextAnchor.MiddleLeft, Color.white);
+        EditorUtility.SetDirty(hud);
+    }
+
     static void CreateSoulsCounter(PlayerHUD hud)
     {
         // 右下角：深色底框 + 魂的数量
@@ -427,6 +458,38 @@ public static class SoulLikeSceneSetup
         swordsmanAI.poise = 35f;
         EnemyMovesets.ApplySwordsman(swordsmanAI); // 招式表在 EnemyMovesets.cs
         return swordsman;
+    }
+
+    /// <summary>弓箭手：血少、怕近身，离远了射箭；名字要以 Archer 开头（Apply Combat Update 按名字认）</summary>
+    internal static GameObject CreateArcher(Transform parent, string name, Vector3 position)
+    {
+        var archer = CreateHostile(parent, name, position, 1f,
+            GetOrCreateMaterial("Archer", new Color(0.3f, 0.3f, 0.22f)));
+        var health = archer.GetComponent<EnemyHealth>();
+        health.maxHealth = 70f;
+        health.soulReward = 120;
+        health.respawnTime = 0f;
+        var archerAI = archer.GetComponent<EnemyAI>();
+        archerAI.poise = 25f;
+        archer.AddComponent<EnemyArcher>();
+        EnemyMovesets.ApplyArcher(archerAI);
+        return archer;
+    }
+
+    /// <summary>盾兵：举着盾、血厚，正面砍会被挡住；名字要以 Shield 开头（Apply Combat Update 按名字认）</summary>
+    internal static GameObject CreateShieldman(Transform parent, string name, Vector3 position)
+    {
+        var shieldman = CreateHostile(parent, name, position, 1f,
+            GetOrCreateMaterial("Shieldman", new Color(0.28f, 0.3f, 0.28f)));
+        var health = shieldman.GetComponent<EnemyHealth>();
+        health.maxHealth = 130f;
+        health.soulReward = 150;
+        health.respawnTime = 0f;
+        var shieldAI = shieldman.GetComponent<EnemyAI>();
+        shieldAI.poise = 45f;
+        shieldman.AddComponent<EnemyShield>();
+        EnemyMovesets.ApplyShieldman(shieldAI);
+        return shieldman;
     }
 
     /// <summary>巨汉：慢、血厚、伤害高、范围大、几乎打不出硬直</summary>
