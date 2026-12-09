@@ -29,7 +29,10 @@ public static class PlayerAnimationSetup
     const float BackstabSpeed = 0.9f; // 背刺放慢一点，更有分量
     const float KickSpeed = 1.2f;
     const float ThrowSpeed = 1.5f; // 扔飞刀：要快
-    const float HitSpeed = 1.2f;
+    const float HitSpeed = 1.1f;
+    const float HeavyHitTargetDuration = 0.95f; // 重击踉跄大约多少秒
+    const float KnockdownSpeed = 1.15f;   // 被破防摔倒
+    const float GetUpTargetDuration = 1.5f; // 爬起来大约多少秒（动作太长就加快）
     const float DrinkTargetDuration = 1.8f; // 喝一口药大约多少秒
 
     class Clip
@@ -65,7 +68,12 @@ public static class PlayerAnimationSetup
         // 扔飞刀：有自己下载的 Mixamo 动作（文件名带 throw）就用它，没有就用施法的动作代替
         new Clip("Throw",       FindFileContaining("throw") ?? "sword and shield casting", false),
         new Clip("Hit",         "sword and shield impact (3)", false),
+        // 被重击踉跄后退：有自己下载的 Mixamo 动作（文件名带 big hit / stumble back 等）就用它，没有就把普通受击放慢
+        new Clip("HitHeavy",    FindHeavyHitFile() ?? "sword and shield impact (3)", false),
         new Clip("Death",       "sword and shield death",      false),
+        // 被破防摔倒 → 爬起来（自己下载的 Mixamo 动作：文件名带 falling down / stand up；没有就用死亡、站起的动作代替）
+        new Clip("Knockdown",   FindFileContaining("falling down", "knocked down", "falling back", "knockdown") ?? "sword and shield death", false),
+        new Clip("GetUp",       FindFileContaining("stand up", "getting up", "get up") ?? "sword and shield crouching", false),
         new Clip("Drink",       "Drinking",                    false),
         // 篝火：站着点火；坐下 → 坐着 → 站起（没有下载坐下的动作时，先用蹲下代替）
         new Clip("LightBonfire", "sword and shield casting (2)", false),
@@ -173,6 +181,9 @@ public static class PlayerAnimationSetup
         float drinkSpeed = Mathf.Clamp(drinkLength / DrinkTargetDuration, 1f, 2.5f);
         float rollLength = byKey["Roll"].asset.length;
 
+        // 摔倒 / 爬起：剪掉前后躺着不动的部分（摔倒只要倒下去那段，爬起只要从开始动到站起来那段）
+        TrimKnockdownClips(byKey, modelAsset, avatar, report);
+
         // ---------- 4. 动画状态机 ----------
         var mask = CreateUpperBodyMask();
         var player = GameObject.Find("Player");
@@ -231,6 +242,17 @@ public static class PlayerAnimationSetup
         playerAnimator.animator = animator;
         playerAnimator.walkAnimSpeed = Mathf.Max(0.5f, byKey["WalkF"].velocity.magnitude);
         playerAnimator.runAnimSpeed = Mathf.Max(1f, byKey["RunF"].velocity.magnitude);
+
+        // 被破防摔倒：倒下、爬起的时间跟着动作长度走
+        Undo.RecordObject(playerController, "Setup Knockdown Timing");
+        playerController.knockdownFallTime = byKey["Knockdown"].asset.length / KnockdownSpeed;
+        playerController.getUpTime = byKey["GetUp"].asset.length / GetUpSpeed(byKey["GetUp"].asset);
+        report.AppendLine($"Knockdown timing: fall {playerController.knockdownFallTime:0.00}s, lie {playerController.knockdownLieTime:0.00}s, get up {playerController.getUpTime:0.00}s");
+        // 受击硬直跟着动作长度走（动作最后一点和走路动作混合，提前一点放开）
+        playerController.hitStunDuration = Mathf.Clamp(byKey["Hit"].asset.length / HitSpeed - 0.15f, 0.35f, 0.7f);
+        playerController.heavyHitStunDuration = Mathf.Clamp(
+            byKey["HitHeavy"].asset.length / HeavyHitSpeed(byKey["HitHeavy"], byKey["Hit"]) - 0.15f, 0.6f, 1.2f);
+        report.AppendLine($"Hit: {byKey["Hit"].file} stun {playerController.hitStunDuration:0.00}s; heavy hit: {byKey["HitHeavy"].file} stun {playerController.heavyHitStunDuration:0.00}s");
 
         // 攻击：伤害判定的时机对齐到动画里挥剑最快的那一段
         var combat = player.GetComponent<PlayerCombat>();
@@ -343,9 +365,9 @@ public static class PlayerAnimationSetup
         {
             string path = AssetDatabase.GUIDToAssetPath(guid);
             if (!path.EndsWith(".fbx", System.StringComparison.OrdinalIgnoreCase)) continue;
-            // 武器和敌人的模型也放在 Assets/Models 下面，不能当成主角
+            // 武器、敌人、Boss 的模型也放在 Assets/Models 下面，不能当成主角
             string lower = path.ToLowerInvariant();
-            if (lower.Contains("/weapons/") || lower.Contains("/enemies/")) continue;
+            if (lower.Contains("/weapons/") || lower.Contains("/enemies/") || lower.Contains("/boss/")) continue;
             return path;
         }
         string paladin = AnimFolder + "/Paladin J Nordstrom.fbx";
@@ -412,6 +434,14 @@ public static class PlayerAnimationSetup
         string path = FindModelPath();
         return path == null ? null : AssetDatabase.LoadAllAssetsAtPath(path).OfType<Avatar>().FirstOrDefault(a => a.isHuman);
     }
+
+    static string FindHeavyHitFile() =>
+        FindFileContaining("big hit", "big stomach hit", "big side hit", "big kidney hit", "heavy hit", "stumble back",
+                           "react large", "receiving an uppercut", "knocked back", "hit reaction");
+
+    /// <summary>重击踉跄的播放速度：自己下载的动作按长度调到大约 HeavyHitTargetDuration 秒；借用普通受击就放慢</summary>
+    static float HeavyHitSpeed(Clip heavy, Clip hit) =>
+        heavy.file == hit.file ? 0.75f : Mathf.Clamp(heavy.asset.length / HeavyHitTargetDuration, 0.8f, 1.8f);
 
     internal static string FindFileContaining(params string[] words)
     {
@@ -481,8 +511,17 @@ public static class PlayerAnimationSetup
         importer.clipAnimations = new[] { clip };
         importer.SaveAndReimport();
 
-        return AssetDatabase.LoadAllAssetsAtPath(path).OfType<AnimationClip>()
-            .FirstOrDefault(c => c.name == clipName);
+        var result = AssetDatabase.LoadAllAssetsAtPath(path).OfType<AnimationClip>().FirstOrDefault(c => c.name == clipName);
+        if (result == null || !result.humanMotion)
+        {
+            // 别的 Mixamo 角色下载的动作（比如僵尸起身），骨架少几根骨头（眼睛），套不上主角的骨骼定义：
+            // 改用它自己的骨架识别人形，动作照样能用在主角身上
+            importer.avatarSetup = ModelImporterAvatarSetup.CreateFromThisModel;
+            importer.sourceAvatar = null;
+            importer.SaveAndReimport();
+            result = AssetDatabase.LoadAllAssetsAtPath(path).OfType<AnimationClip>().FirstOrDefault(c => c.name == clipName);
+        }
+        return result;
     }
 
     /// <summary>
@@ -832,6 +871,10 @@ public static class PlayerAnimationSetup
 
     /// <summary>找出手（或者给定的骨头，比如踢腿时的脚）动得最快的那一段，当作出伤害的时间</summary>
     internal static SwingTiming AnalyzeSwing(GameObject modelAsset, AnimationClip clip, params HumanBodyBones[] bones)
+        => AnalyzeSwing(modelAsset, clip, 0.1f, 0.85f, bones);
+
+    /// <summary>同上，只在动作的 searchFrom ~ searchTo 这一段里找（占整个动作的比例）</summary>
+    internal static SwingTiming AnalyzeSwing(GameObject modelAsset, AnimationClip clip, float searchFrom, float searchTo, params HumanBodyBones[] bones)
     {
         if (bones == null || bones.Length == 0) bones = new[] { HumanBodyBones.RightHand, HumanBodyBones.LeftHand };
         var best = new SwingTiming();
@@ -845,14 +888,16 @@ public static class PlayerAnimationSetup
             for (int i = 1; i < n; i++) speed[i] = (points[i] - points[i - 1]).magnitude / SampleStep;
 
             int peak = -1;
-            for (int i = Mathf.Max(1, (int)(n * 0.1f)); i < (int)(n * 0.85f); i++)
+            int from = Mathf.Max(1, (int)(n * searchFrom)), to = Mathf.Min(n - 1, (int)(n * searchTo));
+            for (int i = from; i < to; i++)
                 if (peak < 0 || speed[i] > speed[peak]) peak = i;
             if (peak < 0 || speed[peak] <= bestPeak) continue;
 
             float threshold = speed[peak] * 0.55f;
             int left = peak, right = peak;
-            while (left > 1 && speed[left - 1] > threshold) left--;
-            while (right < n - 1 && speed[right + 1] > threshold) right++;
+            int minLeft = searchFrom > 0.1f ? from : 1, maxRight = searchTo < 0.85f ? to : n - 1; // 指定了范围就不要伸出范围
+            while (left > minLeft && speed[left - 1] > threshold) left--;
+            while (right < maxRight && speed[right + 1] > threshold) right++;
             float start = (left - 1) * SampleStep;
             float end = right * SampleStep;
             // 出伤害的时间不要太长，以最快的那一刻为中心最多 0.3 秒
@@ -940,6 +985,71 @@ public static class PlayerAnimationSetup
         return mask;
     }
 
+    /// <summary>爬起动作的播放速度：太长的话加快到大约 GetUpTargetDuration 秒</summary>
+    static float GetUpSpeed(AnimationClip clip) => Mathf.Clamp(clip.length / GetUpTargetDuration, 1f, 2.2f);
+
+    /// <summary>
+    /// 按头的高度剪摔倒、爬起的动作：
+    /// 摔倒 = 从开头到头落到地上（再多留 0.3 秒让身体弹一下）；
+    /// 爬起 = 从头开始抬起来（往前留 0.2 秒）到头升到最高。
+    /// </summary>
+    static void TrimKnockdownClips(Dictionary<string, Clip> byKey, GameObject modelAsset, Avatar avatar, StringBuilder report)
+    {
+        // 动作文件和别的动作共用（没下载，借用死亡 / 站起的动作）就不剪，不然会把那个动作也剪掉
+        bool Own(Clip c) => byKey.Values.Count(o => o.file == c.file) == 1;
+        var fall = byKey["Knockdown"];
+        var h = SampleHeight(modelAsset, fall.asset, HumanBodyBones.Head);
+        if (Own(fall) && h.Count > 10)
+        {
+            float stand = h[0], low = h.Min();
+            int land = h.FindIndex(y => y <= low + (stand - low) * 0.1f);
+            float end = Mathf.Min(fall.asset.length, land * SampleStep + 0.3f);
+            float fps = fall.asset.frameRate;
+            var trimmed = ImportClip($"{AnimFolder}/{fall.file}.fbx", "Knockdown", false, avatar, 0, Mathf.CeilToInt(end * fps));
+            if (trimmed != null) fall.asset = trimmed;
+        }
+
+        var up = byKey["GetUp"];
+        h = SampleHeight(modelAsset, up.asset, HumanBodyBones.Head);
+        if (Own(up) && h.Count > 10)
+        {
+            float low = h.Min(), high = h.Max();
+            int rise = h.FindIndex(y => y > low + (high - low) * 0.08f);
+            int top = h.FindIndex(y => y >= high - (high - low) * 0.03f);
+            if (rise >= 0 && top > rise)
+            {
+                float start = Mathf.Max(0f, rise * SampleStep - 0.2f);
+                float end = Mathf.Min(up.asset.length, top * SampleStep + 0.15f);
+                float fps = up.asset.frameRate;
+                var trimmed = ImportClip($"{AnimFolder}/{up.file}.fbx", "GetUp", false, avatar,
+                    Mathf.FloorToInt(start * fps), Mathf.CeilToInt(end * fps));
+                if (trimmed != null) up.asset = trimmed;
+            }
+        }
+        report.AppendLine($"Knockdown: {fall.file} ({fall.asset.length:0.00}s), get up: {up.file} ({up.asset.length:0.00}s)");
+    }
+
+    /// <summary>某根骨头离地多高（每 SampleStep 秒一个）</summary>
+    static List<float> SampleHeight(GameObject modelAsset, AnimationClip clip, HumanBodyBones bone)
+    {
+        var result = new List<float>();
+        var instance = Object.Instantiate(modelAsset);
+        instance.hideFlags = HideFlags.HideAndDontSave;
+        try
+        {
+            var animator = instance.GetComponent<Animator>();
+            Transform target = animator != null ? animator.GetBoneTransform(bone) : null;
+            if (target == null) return result;
+            for (float t = 0f; t <= clip.length + 0.0001f; t += SampleStep)
+            {
+                clip.SampleAnimation(instance, t);
+                result.Add(instance.transform.InverseTransformPoint(target.position).y);
+            }
+        }
+        finally { Object.DestroyImmediate(instance); }
+        return result;
+    }
+
     static AnimatorController CreateController(Dictionary<string, Clip> clips, AvatarMask mask, float rollSpeed, float drinkSpeed)
     {
         AssetDatabase.DeleteAsset(ControllerPath); // 每次都重新生成，保证和代码一致
@@ -982,7 +1092,10 @@ public static class PlayerAnimationSetup
         AddState(root, "Throw", clips["Throw"].asset, ThrowSpeed);
         AddState(root, "Roll", clips["Roll"].asset, rollSpeed);
         AddState(root, "Hit", clips["Hit"].asset, HitSpeed);
+        AddState(root, "HitHeavy", clips["HitHeavy"].asset, HeavyHitSpeed(clips["HitHeavy"], clips["Hit"]));
         AddState(root, "Death", clips["Death"].asset, 1f);
+        AddState(root, "Knockdown", clips["Knockdown"].asset, KnockdownSpeed);
+        AddState(root, "GetUp", clips["GetUp"].asset, GetUpSpeed(clips["GetUp"].asset));
         var climb = AddState(root, "ClimbLadder", clips["ClimbLadder"].asset, 1f);
         if (clips["ClimbLadder"].file != clips["Idle"].file)
         {

@@ -51,7 +51,13 @@ public class PlayerAnimator : MonoBehaviour
     public string locomotionState = "Locomotion";
     public string rollState = "Roll";
     public string hitState = "Hit";
+    [Tooltip("被重击：踉跄着后退（动画状态机里没有就用普通受击）")]
+    public string heavyHitState = "HitHeavy";
     public string deathState = "Death";
+    [Tooltip("被破防摔倒")]
+    public string knockdownState = "Knockdown";
+    [Tooltip("摔倒后爬起来")]
+    public string getUpState = "GetUp";
     public string drinkState = "Drink";
     public string blockState = "BlockIdle";
     public string blockHitState = "BlockHit";
@@ -59,7 +65,15 @@ public class PlayerAnimator : MonoBehaviour
     [Tooltip("上半身动画层（喝药、举盾）的序号")]
     public int upperBodyLayer = 1;
 
-    enum Mode { Locomotion, Attack, Roll, Hit, Dead, Scripted }
+    [Header("受击时身体晃动（叠加在受击动作上，被打的方向不同晃的方向也不同）")]
+    [Tooltip("普通受击：上半身往被推的方向仰多少度")]
+    public float recoilLight = 14f;
+    [Tooltip("重击：上半身往被推的方向仰多少度")]
+    public float recoilHeavy = 30f;
+    [Tooltip("仰过去以后多久回正（秒）。重击 × 1.6")]
+    public float recoilRecoverTime = 0.4f;
+
+    enum Mode { Locomotion, Attack, Roll, Hit, Dead, Scripted, Down, GetUp }
     enum Upper { Empty, Drink, Block }
 
     static readonly int MoveX = Animator.StringToHash("MoveX");
@@ -78,7 +92,15 @@ public class PlayerAnimator : MonoBehaviour
     Mode mode;
     Upper upper;
     int lastHitCount;
+    int lastKnockdownCount;
     int lastBlockedCount;
+
+    // 受击晃动
+    static readonly HumanBodyBones[] RecoilBones = { HumanBodyBones.Spine, HumanBodyBones.Chest, HumanBodyBones.UpperChest, HumanBodyBones.Neck };
+    static readonly float[] RecoilShare = { 0.35f, 0.35f, 0.15f, 0.15f };
+    const float RecoilAttack = 0.07f; // 多快仰到最大（秒）
+    float recoilAmount, recoilDuration, recoilTime = 99f;
+    Vector3 recoilAxis;
 
     void Awake()
     {
@@ -158,6 +180,7 @@ public class PlayerAnimator : MonoBehaviour
 
         Mode wanted;
         if (dead) wanted = Mode.Dead;
+        else if (controller.IsKnockedDown) wanted = controller.IsGettingUp ? Mode.GetUp : Mode.Down;
         else if (controller.IsStunned) wanted = Mode.Hit;
         else if (controller.ControlLocked) wanted = Mode.Scripted; // 篝火互动：动作由 Bonfire 调用 PlayAction 播放
         else if (controller.IsRolling) wanted = Mode.Roll;
@@ -179,8 +202,24 @@ public class PlayerAnimator : MonoBehaviour
         bool newHit = controller.HitCount != lastHitCount;
         lastHitCount = controller.HitCount;
 
+        bool newKnockdown = controller.KnockdownCount != lastKnockdownCount;
+        lastKnockdownCount = controller.KnockdownCount;
+
         if (wanted == Mode.Dead && mode != Mode.Dead) Play(deathState, 0, 0.15f);
-        else if (wanted == Mode.Hit && (newHit || mode != Mode.Hit)) Play(hitState, 0, 0.05f, true);
+        else if (wanted == Mode.Down && (newKnockdown || mode != Mode.Down))
+        {
+            // 动画状态机里还没有摔倒动作（没重新运行 Setup Player Animation）：先用受击动作
+            if (!PlayIfExists(knockdownState, 0.1f)) Play(hitState, 0, 0.05f, true);
+        }
+        else if (wanted == Mode.GetUp && mode != Mode.GetUp) PlayIfExists(getUpState, 0.2f);
+        else if (wanted == Mode.Locomotion && mode == Mode.GetUp)
+            animator.CrossFadeInFixedTime(locomotionState, 0.35f, 0); // 起身动作最后是弯着腰的，慢一点站直
+        else if (wanted == Mode.Hit && (newHit || mode != Mode.Hit))
+        {
+            bool heavy = controller.LastHitHeavy;
+            if (!(heavy && PlayFromStart(heavyHitState, 0.05f))) Play(hitState, 0, 0.05f, true);
+            StartRecoil(heavy);
+        }
         else if (wanted == Mode.Roll && mode != Mode.Roll) Play(rollState, 0, 0.05f, true);
         else if (wanted == Mode.Locomotion && mode != Mode.Locomotion)
             animator.CrossFadeInFixedTime(locomotionState, returnFade, 0);
@@ -254,6 +293,53 @@ public class PlayerAnimator : MonoBehaviour
                 if (p.nameHash == ClimbSpeedId && p.type == AnimatorControllerParameterType.Float) hasClimbSpeed = 1;
         }
         if (hasClimbSpeed == 1) animator.SetFloat(ClimbSpeedId, Mathf.Clamp(speed / Mathf.Max(0.1f, climbAnimSpeed), -4f, 4f));
+    }
+
+    /// <summary>从头播放一个动作（正在播也从头来）；动画状态机里没有这个状态就返回 false</summary>
+    bool PlayFromStart(string state, float fade)
+    {
+        int hash = Animator.StringToHash(state);
+        if (!animator.HasState(0, hash)) return false;
+        Play(state, 0, fade, true);
+        return true;
+    }
+
+    /// <summary>受击时上半身往被推的方向猛地一仰，再慢慢回正</summary>
+    void StartRecoil(bool heavy)
+    {
+        Vector3 push = controller.LastHitDirection;
+        if (push.sqrMagnitude < 0.01f) push = -transform.forward;
+        // 绕这根轴转正角度 = 身体往 push 方向倒
+        recoilAxis = Vector3.Cross(Vector3.up, push).normalized;
+        recoilAmount = heavy ? recoilHeavy : recoilLight;
+        recoilDuration = Mathf.Max(0.05f, recoilRecoverTime * (heavy ? 1.6f : 1f));
+        recoilTime = 0f;
+    }
+
+    /// <summary>动画算完以后再叠加晃动（这时骨头已经摆好这一帧的姿势）</summary>
+    void LateUpdate()
+    {
+        if (animator == null || recoilTime >= RecoilAttack + recoilDuration) return;
+        if (stats != null && stats.IsDead) { recoilTime = 99f; return; }
+        recoilTime += Time.deltaTime;
+        float weight = recoilTime < RecoilAttack
+            ? Mathf.SmoothStep(0f, 1f, recoilTime / RecoilAttack)
+            : 1f - Mathf.SmoothStep(0f, 1f, (recoilTime - RecoilAttack) / recoilDuration);
+        float angle = recoilAmount * weight;
+        if (angle <= 0.01f || recoilAxis.sqrMagnitude < 0.5f) return;
+        for (int i = 0; i < RecoilBones.Length; i++)
+        {
+            Transform bone = animator.GetBoneTransform(RecoilBones[i]);
+            if (bone != null) bone.rotation = Quaternion.AngleAxis(angle * RecoilShare[i], recoilAxis) * bone.rotation;
+        }
+    }
+
+    bool PlayIfExists(string state, float fade)
+    {
+        int hash = Animator.StringToHash(state);
+        if (!animator.HasState(0, hash)) return false;
+        animator.CrossFadeInFixedTime(hash, fade, 0, 0f);
+        return true;
     }
 
     /// <summary>播放一个动作。restart = true 时，就算正在播这个动作也从头播。</summary>

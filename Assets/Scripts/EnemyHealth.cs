@@ -21,6 +21,8 @@ public class EnemyHealth : MonoBehaviour
 
     [Tooltip("身体是什么做的：决定砍中时的声音和特效（骷髅 = Bone，人 / 野兽 = Flesh，穿铠甲 = Metal）")]
     public HitMaterial hitMaterial = HitMaterial.Bone;
+    [Tooltip("骷髅（Hit Material = Bone）死的时候散成一堆骨头（自动加上 Bone Scatter，Boss 除外）。取消勾选 = 播放死亡动作后消失")]
+    public bool scatterBones = true;
 
     public float Health { get; private set; }
 
@@ -29,6 +31,8 @@ public class EnemyHealth : MonoBehaviour
 
     /// <summary>死了就不再复活（Boss 被打败后，篝火休息、玩家死亡都不会让它回来）</summary>
     public bool StayDead { get; set; }
+    /// <summary>死后不隐藏身体（Boss 散架后骨头一直留在地上）</summary>
+    public bool KeepBody { get; set; }
     public bool IsAlive => Health > 0f;
 
     /// <summary>被打中时触发，参数是伤害值（敌人 AI 用来算硬直）</summary>
@@ -54,6 +58,10 @@ public class EnemyHealth : MonoBehaviour
         lockTarget = GetComponent<LockOnTarget>();
         mover = GetComponent<DummyMover>();
         propertyBlock = new MaterialPropertyBlock();
+        // 骷髅：死的时候散架（Boss 有自己的死亡演出）
+        if (scatterBones && hitMaterial == HitMaterial.Bone && GetComponent<BoneScatter>() == null && GetComponent<BossFight>() == null
+            && GetComponentInChildren<SkinnedMeshRenderer>() != null)
+            gameObject.AddComponent<BoneScatter>();
     }
 
     void Update()
@@ -124,6 +132,7 @@ public class EnemyHealth : MonoBehaviour
 
     void HideBody()
     {
+        if (KeepBody) return;
         foreach (var r in renderers) r.enabled = false;
     }
 

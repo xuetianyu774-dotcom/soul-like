@@ -29,6 +29,11 @@ public static class EnemyAnimationSetup
     const float KnockdownSpeed = 1.3f;      // 被背刺倒下（用倒地动作时）
     const float GetUpSpeed = 1.6f;          // 爬起来
     const float LieTime = 0.6f;             // 倒下后在地上躺多久
+    const float BrokenSpeed = 1.4f;         // 崩架势：踉跄着跪下
+    const float BrokenRecoverSpeed = 1.8f;  // 崩架势后站起来（跪下的动作倒着播，快一点）
+    // 崩架势用的动作：sword and shield death (2) 前半段是往后踉跄、膝盖一软跪下，后面才倒地。
+    // 只切前半段：0 ~ 49% = 踉跄着跪下，49% ~ 66% = 跪着喘气（循环）
+    const string BrokenFile = "sword and shield death (2)";
     const float MaxLeapRecovery = 0.5f;     // 跳劈落地后最多收招多久（秒）
 
     // 攻击动作：状态名 → 播放速度
@@ -42,21 +47,87 @@ public static class EnemyAnimationSetup
         { "Leap", 1.5f },       // 主角的跳劈（飞扑）：原动作起跳前准备太久，加快
         { "Kick", 1.1f },       // 踢腿
         // 下面是只给敌人用的动作（主角没用的 Mixamo 动作），剑士、盾兵的新招式
-        { "SlashB", 1.1f },     // sword and shield slash (2)
+        { "SlashB", 1.1f },     // sword and shield slash (2) 的前半段：快砍一刀
+        { "SpinSlash", 1.1f },  // sword and shield slash (2) 的后半段：跳起来转一圈往下劈
         { "SlashD", 1.1f },     // sword and shield slash (4)
         { "SlashE", 1.1f },     // sword and shield slash (5)
         { "AttackB", 1.0f },    // sword and shield attack (2)
         { "ShieldBash", 1.3f }, // sword and shield block：把盾往前一推，当盾击用
+        { "Roar", 1.0f },       // sword and shield power up：狂战士怒吼（导入时按动作长度调快，最长约 2.2 秒）
+        // 下面是 Boss（骨冢守墓人）专用的斧头动作（见 AxeAttacks）。原动作很慢，加快一点
+        { "AxeDown", 1.25f }, { "AxeSweep", 1.25f }, { "AxeBackhand", 1.3f },
+        { "AxeSpin", 1.2f }, { "AxeSpinLow", 1.2f }, { "AxeKick", 1.2f }, { "AxeLeap", 1.3f },
+        { "AxeComboA1", 1.25f }, { "AxeComboA2", 1.25f },
+        { "AxeComboB1", 1.2f }, { "AxeComboB2", 1.2f }, { "AxeComboB3", 1.2f },
+        { "AxeComboC1", 1.25f }, { "AxeComboC2", 1.25f },
+        { "WarCry", 1.3f },
+        { "AxeSweepFast", 1.25f }, { "AxeBackhandFast", 1.3f }, { "AxeDownFast", 1.25f }, { "AxeSpinFast", 1.2f },
     };
 
-    /// <summary>只给敌人用的攻击动作：状态名 → Mixamo 文件名（文件不在就跳过这个动作）</summary>
-    static readonly (string state, string file)[] EnemyOnlyAttacks =
+    /// <summary>
+    /// Boss（骨冢守墓人）专用的斧头动作：Mixamo 的 Pro Melee Axe Pack，放在 Mixamo/Axe 文件夹（文件不在就跳过）。
+    /// 连招动作一个文件里有好几刀，按时间切成几段（from / to = 占整个动作的比例，切在两刀之间），每段当一刀用。
+    /// </summary>
+    const string AxeFolder = PlayerAnimationSetup.AnimFolder + "/Axe";
+    static readonly (string state, string file, float from, float to)[] AxeAttacks =
     {
-        ("SlashB", "sword and shield slash (2)"),
-        ("SlashD", "sword and shield slash (4)"),
-        ("SlashE", "sword and shield slash (5)"),
-        ("AttackB", "sword and shield attack (2)"),
-        ("ShieldBash", "sword and shield block"),
+        ("AxeDown",     "standing melee attack downward",     0f, 1f),     // 竖劈
+        ("AxeSweep",    "standing melee attack horizontal",   0f, 1f),     // 横扫
+        ("AxeBackhand", "standing melee attack backhand",     0f, 1f),     // 反手扫
+        ("AxeSpin",     "standing melee attack 360 high",     0f, 1f),     // 转一圈砍
+        ("AxeSpinLow",  "standing melee attack 360 low",      0f, 1f),     // 转一圈扫脚
+        ("AxeKick",     "standing melee attack kick ver. 2",  0f, 1f),     // 踢腿（破防）
+        ("AxeLeap",     "standing melee run jump attack",     0f, 1f),     // 冲过来跳劈
+        ("AxeComboA1",  "standing melee combo attack ver. 1", 0.12f, 0.525f), // 两连砍（跳过开头一段慢慢的准备）
+        ("AxeComboA2",  "standing melee combo attack ver. 1", 0.525f, 1f),
+        ("AxeComboB1",  "standing melee combo attack ver. 2", 0f, 0.286f), // 三连砍
+        ("AxeComboB2",  "standing melee combo attack ver. 2", 0.286f, 0.488f),
+        ("AxeComboB3",  "standing melee combo attack ver. 2", 0.488f, 1f),
+        ("AxeComboC1",  "standing melee combo attack ver. 3", 0f, 0.483f), // 快速两连
+        ("AxeComboC2",  "standing melee combo attack ver. 3", 0.483f, 1f),
+        ("WarCry",      "standing taunt battlecry",           0f, 1f),     // 战吼（开场、进第二阶段）
+        // 连招中间用的快速版：跳过开头慢慢举斧头的一段，接在上一刀后面更连贯（冲刺劈砍跑到跟前也用这个，马上就砍）
+        ("AxeSweepFast",    "standing melee attack horizontal", 0.2f, 1f),
+        ("AxeBackhandFast", "standing melee attack backhand",   0.15f, 1f),
+        ("AxeDownFast",     "standing melee attack downward",   0.1f, 1f),
+        ("AxeSpinFast",     "standing melee attack 360 high",   0.17f, 1f),
+    };
+
+    const float MaxRoarTime = 2.2f;
+
+    /// <summary>
+    /// 只给敌人用的攻击动作：状态名 → Mixamo 文件名（文件不在就跳过这个动作）。
+    /// from / to 不是 0 ~ 1 的：一个文件里有两下，切成两段各当一刀用（占整个动作的比例）。
+    /// </summary>
+    static readonly (string state, string file, float from, float to)[] EnemyOnlyAttacks =
+    {
+        // slash (2) 里有两下：先快砍一刀，再跳起来转一圈往下劈。整段当一刀的话，跳起来劈的那下只是收招、打不到人
+        ("SlashB", "sword and shield slash (2)", 0f, 0.4f),
+        ("SpinSlash", "sword and shield slash (2)", 0.4f, 1f),
+        ("SlashD", "sword and shield slash (4)", 0f, 1f),
+        ("SlashE", "sword and shield slash (5)", 0f, 1f),
+        ("AttackB", "sword and shield attack (2)", 0f, 1f),
+        ("ShieldBash", "sword and shield block", 0f, 1f),
+        ("Roar", "sword and shield power up|sword and shield casting", 0f, 1f), // 用 | 隔开的是备选文件
+    };
+
+    /// <summary>
+    /// 出伤害的时间默认找"手动得最快"的那一刻。转一圈再劈的动作，转身时手甩得最快，会把伤害放在转身的时候，
+    /// 所以这些动作只在往下劈的那一段里找（占这个动作的比例）。
+    /// </summary>
+    static readonly Dictionary<string, (float from, float to)> SwingSearch = new Dictionary<string, (float, float)>
+    {
+        { "SpinSlash", (0.33f, 0.65f) }, // 跳起来转一圈，落下来往下劈
+        { "SlashD", (0.48f, 0.72f) },    // slash (4)：原地转身跳起来往下劈
+    };
+
+    /// <summary>跳起来砍的动作：抬手时人在半空，不能随机停在最高处（不然会停在空中）</summary>
+    static readonly HashSet<string> AirborneAttacks = new HashSet<string> { "SpinSlash", "SlashD" };
+
+    /// <summary>没有斧头动作时用哪个普通动作代替（其余的斧头招按单刀 / 连招自动挑）</summary>
+    static readonly Dictionary<string, string> AxeFallbacks = new Dictionary<string, string>
+    {
+        { "AxeLeap", "Leap" }, { "AxeKick", "Kick" }, { "WarCry", "Roar" },
     };
 
     const string GuardMaskPath = "Assets/Animations/EnemyUpperBody.mask";
@@ -148,37 +219,82 @@ public static class EnemyAnimationSetup
         // 只给敌人用的动作：用主角的骨骼导入（和主角的动作一样能套到骷髅身上）
         var playerAvatar = PlayerAnimationSetup.LoadPlayerAvatar();
         var enemyOnly = new List<string>();
-        foreach (var (state, file) in EnemyOnlyAttacks)
+        foreach (var group in EnemyOnlyAttacks.GroupBy(a => a.file))
         {
-            string path = $"{PlayerAnimationSetup.AnimFolder}/{file}.fbx";
-            if (playerAvatar == null || AssetImporter.GetAtPath(path) == null) continue;
-            var clip = PlayerAnimationSetup.ImportClip(path, state, false, playerAvatar, -1, -1);
-            if (clip == null) continue;
-            attackClips[state] = clip;
-            enemyOnly.Add(state);
+            if (playerAvatar == null) continue;
+            string path = group.Key.Split('|').Select(f => $"{PlayerAnimationSetup.AnimFolder}/{f}.fbx")
+                                   .FirstOrDefault(p => AssetImporter.GetAtPath(p) != null);
+            if (path == null) continue;
+            var segments = group.ToArray();
+            var clips = new Dictionary<string, AnimationClip>();
+            if (segments.Length == 1 && segments[0].from <= 0f && segments[0].to >= 1f)
+                clips[segments[0].state] = PlayerAnimationSetup.ImportClip(path, segments[0].state, false, playerAvatar, -1, -1);
+            else
+                clips = ImportSegments(path, segments.Select(a => (a.state, a.from, a.to)).ToArray()); // 一个文件切成几段
+            foreach (var pair in clips)
+            {
+                if (pair.Value == null || !pair.Value.humanMotion) continue;
+                attackClips[pair.Key] = pair.Value;
+                enemyOnly.Add(pair.Key);
+                if (pair.Key == "Roar") AttackSpeeds[pair.Key] = Mathf.Max(1f, pair.Value.length / MaxRoarTime); // 动作太长就调快
+            }
         }
         report.AppendLine("Enemy-only attacks: " + (enemyOnly.Count > 0 ? string.Join(", ", enemyOnly) : "none"));
 
+        // Boss 的斧头动作：同一个文件里切出来的几段一起导入
+        var axeMoves = new List<string>();
+        foreach (var group in AxeAttacks.GroupBy(a => a.file))
+        {
+            string path = $"{AxeFolder}/{group.Key}.fbx";
+            if (AssetImporter.GetAtPath(path) == null) continue;
+            var clips = ImportSegments(path, group.Select(a => (a.state, a.from, a.to)).ToArray());
+            foreach (var pair in clips)
+            {
+                if (pair.Value == null || !pair.Value.humanMotion) continue; // 没认成人形骨骼的动作套不到骷髅身上
+                attackClips[pair.Key] = pair.Value;
+                axeMoves.Add(pair.Key);
+            }
+        }
+        report.AppendLine("Boss axe moves: " + (axeMoves.Count > 0 ? string.Join(", ", axeMoves) : "none (put the Pro Melee Axe Pack in " + AxeFolder + ")"));
+
         var swings = new Dictionary<string, PlayerAnimationSetup.SwingTiming>();
         foreach (var pair in attackClips)
-            swings[pair.Key] = pair.Key == "Kick"
+            swings[pair.Key] = pair.Key.StartsWith("Axe") && pair.Key != "AxeKick"
+                ? PlayerAnimationSetup.AnalyzeSwing(modelAsset, pair.Value, HumanBodyBones.RightHand) // 斧头招只看拿刀的右手（左手的动作不算）
+                : pair.Key == "Kick" || pair.Key == "AxeKick"
                 ? PlayerAnimationSetup.AnalyzeSwing(modelAsset, pair.Value, HumanBodyBones.RightFoot, HumanBodyBones.LeftFoot) // 踢腿看脚
                 : pair.Key == "ShieldBash"
                 ? PlayerAnimationSetup.AnalyzeSwing(modelAsset, pair.Value, HumanBodyBones.LeftHand, HumanBodyBones.LeftLowerArm) // 盾击看拿盾的左手
+                : SwingSearch.TryGetValue(pair.Key, out var search)
+                ? PlayerAnimationSetup.AnalyzeSwing(modelAsset, pair.Value, search.from, search.to) // 转一圈再劈：只看往下劈的那段
                 : PlayerAnimationSetup.AnalyzeSwing(modelAsset, pair.Value);
 
         // ---------- 被背刺倒地 / 爬起 ----------
         // 有自己下载的 Mixamo 动作就用（文件名带 knocked down / getting up），没有就用死亡动作：正放 = 倒下，倒放 = 爬起
         AnimationClip knockdown = ImportMixamoClip("Knockdown", avatar, "knocked down", "knockdown", "knocked out");
-        AnimationClip getUp = ImportMixamoClip("GetUp", avatar, "getting up", "get up", "stand up");
+        // 主角已经导入（并剪好）的起身动作就直接共用：再导入一次会把剪好的设置覆盖掉
+        AnimationClip getUp = PlayerAnimationSetup.LoadPlayerClip("GetUp");
+        if (getUp == null) getUp = ImportMixamoClip("GetUp", avatar, "getting up", "get up", "stand up");
         bool getUpReversed = getUp == null;
         if (knockdown == null) knockdown = shared["Death"];
         if (getUp == null) getUp = shared["Death"];
         report.AppendLine($"Knockdown: {knockdown.name}, GetUp: {getUp.name}{(getUpReversed ? " (reversed)" : "")}");
 
+        // ---------- 崩架势：踉跄着跪下 → 跪着 → 站起来（文件不在就用受击动作代替） ----------
+        AnimationClip brokenEnter = null, brokenIdle = null;
+        string brokenPath = $"{PlayerAnimationSetup.AnimFolder}/{BrokenFile}.fbx";
+        if (AssetImporter.GetAtPath(brokenPath) != null)
+        {
+            var broken = ImportSegments(brokenPath, new[] { ("BrokenEnter", 0f, 0.49f), ("BrokenIdle", 0.49f, 0.66f) }, true, "BrokenIdle");
+            broken.TryGetValue("BrokenEnter", out brokenEnter);
+            broken.TryGetValue("BrokenIdle", out brokenIdle);
+            if (brokenEnter == null || brokenIdle == null || !brokenEnter.humanMotion) brokenEnter = brokenIdle = null;
+        }
+        report.AppendLine(brokenEnter != null ? $"Broken: {BrokenFile} ({brokenEnter.length:0.00}s + loop)" : "Broken: none (using Hit)");
+
         // ---------- 4. 动画状态机 ----------
         var controller = CreateController(locomotion, attackClips, shared["Hit"], shared["Death"], knockdown, getUp, getUpReversed,
-                                          shared["BlockIdle"], shared["BlockHit"]);
+                                          shared["BlockIdle"], shared["BlockHit"], brokenEnter, brokenIdle);
         report.AppendLine("Controller: " + ControllerPath);
 
         // ---------- 5. 场景里的敌人 ----------
@@ -204,6 +320,7 @@ public static class EnemyAnimationSetup
             Undo.RecordObject(ai, "Setup Knockdown Timing");
             ai.knockdownTime = knockdownTime;
             ai.getUpTime = getUpTime;
+            ai.brokenRecoverTime = brokenEnter != null ? brokenEnter.length / BrokenRecoverSpeed : 0.4f;
             SetupEnemy(ai, modelAsset, avatar, controller, modelScale, walkAnimSpeed, runAnimSpeed, deathLength,
                        ownAttack != null, swings, attackClips, report);
             var enemyAnimator = ai.GetComponent<EnemyAnimator>();
@@ -244,7 +361,7 @@ public static class EnemyAnimationSetup
     /// 这里把手臂在“骨骼定义”里抬平（只改定义，不改模型），别的模型的动作套上去手臂才不会穿进身体。
     /// （相当于 Inspector 里 Rig → Configure → Pose → Enforce T-Pose）
     /// </summary>
-    static void EnforceTPose(ModelImporter importer, string path, StringBuilder report)
+    internal static void EnforceTPose(ModelImporter importer, string path, StringBuilder report)
     {
         HumanDescription description = importer.humanDescription;
         if (description.human == null || description.human.Length == 0 || description.skeleton == null) return;
@@ -312,7 +429,7 @@ public static class EnemyAnimationSetup
     }
 
     /// <summary>量一下模型头顶多高，算出缩放到和主角差不多高要乘多少</summary>
-    static float MeasureModelScale(GameObject modelAsset)
+    internal static float MeasureModelScale(GameObject modelAsset)
     {
         var instance = Object.Instantiate(modelAsset);
         instance.hideFlags = HideFlags.HideAndDontSave;
@@ -374,9 +491,63 @@ public static class EnemyAnimationSetup
         return PlayerAnimationSetup.ImportClip($"{PlayerAnimationSetup.AnimFolder}/{file}.fbx", clipName, false, avatar, -1, -1);
     }
 
+    /// <summary>
+    /// 从一个动作文件里切出好几段，各自导入成一个动画（人形骨骼、原地播放）。from / to 是占整个动作的比例。
+    /// 斧头动作包的骨骼没有眼睛，套不上主角的骨骼定义，所以每个文件用自己的骨骼生成人形定义（Mixamo 的骨骼名能自动认出来）。
+    /// </summary>
+    static Dictionary<string, AnimationClip> ImportSegments(string path, (string name, float from, float to)[] segments,
+        bool heightFromFeet = false, params string[] loops)
+    {
+        var result = new Dictionary<string, AnimationClip>();
+        var importer = AssetImporter.GetAtPath(path) as ModelImporter;
+        if (importer == null) return result;
+
+        importer.animationType = ModelImporterAnimationType.Human;
+        importer.avatarSetup = ModelImporterAvatarSetup.CreateFromThisModel;
+        importer.sourceAvatar = null;
+        importer.importAnimation = true;
+        importer.materialImportMode = ModelImporterMaterialImportMode.None;
+        if (importer.defaultClipAnimations.Length == 0) return result;
+
+        var clips = new List<ModelImporterClipAnimation>();
+        foreach (var (name, from, to) in segments)
+        {
+            var clip = importer.defaultClipAnimations[0]; // 每次拿到的都是新的一份
+            float first = clip.firstFrame, last = clip.lastFrame;
+            clip.name = name;
+            clip.firstFrame = Mathf.Round(Mathf.Lerp(first, last, from));
+            clip.lastFrame = Mathf.Round(Mathf.Lerp(first, last, to));
+            clip.loopTime = loops.Contains(name);
+            clip.loopPose = loops.Contains(name);
+            // 转向和上下起伏保留在动作里；前后左右的位移去掉（敌人怎么移动由 EnemyAI 决定）
+            clip.lockRootRotation = true;
+            clip.keepOriginalOrientation = true;
+            clip.lockRootHeightY = true;
+            // 跪下这种很低的姿势：高度按脚算，不然腿短的骷髅脚会陷进地里
+            clip.keepOriginalPositionY = !heightFromFeet;
+            clip.heightFromFeet = heightFromFeet;
+            clip.lockRootPositionXZ = false;
+            clips.Add(clip);
+        }
+        importer.clipAnimations = clips.ToArray();
+        importer.SaveAndReimport();
+
+        // 第一次从别的导入设置换过来时，有时读到的还是旧的动画：强制重新导入一次再读
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var imported = AssetDatabase.LoadAllAssetsAtPath(path).OfType<AnimationClip>().ToList();
+            foreach (var (name, _, _) in segments)
+                result[name] = imported.FirstOrDefault(c => c.name == name);
+            if (result.Values.All(c => c != null && c.humanMotion)) break;
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+        }
+        return result;
+    }
+
     static AnimatorController CreateController(List<(AnimationClip clip, Vector2 velocity)> locomotion,
         Dictionary<string, AnimationClip> attacks, AnimationClip hit, AnimationClip death,
-        AnimationClip knockdown, AnimationClip getUp, bool getUpReversed, AnimationClip blockIdle, AnimationClip blockHit)
+        AnimationClip knockdown, AnimationClip getUp, bool getUpReversed, AnimationClip blockIdle, AnimationClip blockHit,
+        AnimationClip brokenEnter, AnimationClip brokenIdle)
     {
         AssetDatabase.DeleteAsset(ControllerPath); // 每次都重新生成，保证和代码一致
         var controller = AnimatorController.CreateAnimatorControllerAtPath(ControllerPath);
@@ -418,6 +589,19 @@ public static class EnemyAnimationSetup
         PlayerAnimationSetup.AddState(root, "Death", death, 1f);
         PlayerAnimationSetup.AddState(root, "Knockdown", knockdown, KnockdownSpeed);
         PlayerAnimationSetup.AddState(root, "GetUp", getUp, getUpReversed ? -GetUpSpeed : GetUpSpeed); // 负数 = 倒着播
+        if (brokenEnter != null && brokenIdle != null)
+        {
+            // 崩架势：踉跄着跪下，播完接着跪着喘气；站起来 = 跪下的动作倒着播
+            var brokenState = PlayerAnimationSetup.AddState(root, "Broken", brokenEnter, BrokenSpeed);
+            var brokenLoop = PlayerAnimationSetup.AddState(root, "BrokenIdle", brokenIdle, 1f);
+            brokenState.iKOnFeet = true; // 脚踩稳（大块头的腿比例差得多，不开会陷进地里）
+            brokenLoop.iKOnFeet = true;
+            var settle = brokenState.AddTransition(brokenLoop);
+            settle.hasExitTime = true;
+            settle.exitTime = 0.95f;
+            settle.duration = 0.1f;
+            PlayerAnimationSetup.AddState(root, "BrokenRecover", brokenEnter, -BrokenRecoverSpeed).iKOnFeet = true;
+        }
 
         // 上半身举盾层（盾兵用）：权重平时是 0，举盾时 EnemyAnimator 把它调到 1，腿照常走路
         controller.AddLayer("Guard");
@@ -511,6 +695,15 @@ public static class EnemyAnimationSetup
 
         // 模型
         Transform model = root.Find("Model");
+        // 已经换成了别的模型（比如最终 Boss 骨冢守墓人，见 OssuaryWardenSetup）：保留它自己的骨骼和大小，只更新动画
+        var modelSource = model != null ? PrefabUtility.GetCorrespondingObjectFromSource(model.gameObject) : null;
+        var existingAnimator = model != null ? model.GetComponent<Animator>() : null;
+        bool customModel = modelSource != null && modelSource != modelAsset && existingAnimator != null && existingAnimator.avatar != null;
+        if (customModel)
+        {
+            avatar = existingAnimator.avatar;
+            modelScale = model.localScale.x;
+        }
         if (model == null)
         {
             var instance = (GameObject)PrefabUtility.InstantiatePrefab(modelAsset, root);
@@ -520,7 +713,7 @@ public static class EnemyAnimationSetup
         }
         Undo.RecordObject(model, "Place Enemy Model");
         model.localPosition = Vector3.zero;
-        model.localRotation = Quaternion.identity; // 人形动画会自动让身体朝向 Model 的前方
+        if (!customModel) model.localRotation = Quaternion.identity; // 人形动画会自动让身体朝向 Model 的前方（换过的模型保留它自己的转角）
         model.localScale = Vector3.one * modelScale;
 
         var animator = model.GetComponent<Animator>();
@@ -565,6 +758,10 @@ public static class EnemyAnimationSetup
                     continue;
                 }
                 string state;
+                // 斧头动作包没导入：跳劈、踢腿、战吼换成普通的动作
+                if (!string.IsNullOrEmpty(hits[h].animState) && !attackClips.ContainsKey(hits[h].animState)
+                    && AxeFallbacks.TryGetValue(hits[h].animState, out string fallback) && attackClips.ContainsKey(fallback))
+                    hits[h].animState = fallback;
                 // 招式表（EnemyMovesets）里已经指定了动作，就用指定的
                 if (!string.IsNullOrEmpty(hits[h].animState) && attackClips.ContainsKey(hits[h].animState))
                     state = hits[h].animState;
@@ -574,6 +771,17 @@ public static class EnemyAnimationSetup
                     state = new[] { "Slash1", "Slash2", hasOwnAttack ? "OwnAttack" : "Heavy" }[h % 3];
 
                 float speed = AttackSpeeds[state] * enemyAnimator.attackAnimSpeed;
+                if (state == "Roar" || state == "WarCry")
+                {
+                    // 怒吼 / 战吼：不是挥刀，整个动作就是一招。前面一段是蓄力，然后吼出来（狂战士这时进入狂暴）
+                    float total = attackClips[state].length / speed;
+                    hits[h].animState = state;
+                    hits[h].windup = total * (state == "WarCry" ? 0.25f : 0.45f);
+                    hits[h].active = 0.1f;
+                    hits[h].recovery = Mathf.Max(0.2f, total - hits[h].windup - hits[h].active);
+                    report.AppendLine($"  {ai.patterns[p].name}: Roar  {total:0.00}s");
+                    continue;
+                }
                 ApplyTiming(hits[h], state, swings[state], speed, attackClips[state].length, h == hits.Length - 1);
                 report.AppendLine($"  {ai.patterns[p].name} #{h + 1}: {state}  windup {hits[h].windup:0.00}s, " +
                                   $"active {hits[h].active:0.00}s, recovery {hits[h].recovery:0.00}s" +
@@ -586,6 +794,7 @@ public static class EnemyAnimationSetup
     static void ApplyTiming(AttackData attack, string state, PlayerAnimationSetup.SwingTiming swing, float speed, float clipLength, bool lastHit)
     {
         attack.animState = state;
+        attack.airborne = AirborneAttacks.Contains(state);
         if (swing.ok)
         {
             attack.windup = swing.windup / speed;
@@ -595,7 +804,7 @@ public static class EnemyAnimationSetup
                 ? Mathf.Max(0.35f, swing.recovery * 0.85f) / speed
                 : Mathf.Min(0.2f, swing.recovery * 0.5f) / speed;
             // 跳劈动作落地后还有很长一段慢慢站直，不用全等完（破绽另外由招式的 End Lag 控制）
-            if (state == "Leap") attack.recovery = Mathf.Min(attack.recovery, MaxLeapRecovery);
+            if (state == "Leap" || state == "AxeLeap") attack.recovery = Mathf.Min(attack.recovery, MaxLeapRecovery);
         }
         else
         {

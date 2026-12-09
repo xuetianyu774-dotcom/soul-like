@@ -24,10 +24,16 @@ public class AttackData
     public float hitstop = 0.06f;
     [Tooltip("敌人用：抬手时就往前冲多远（米），飞扑这类突进招用")]
     public float windupLunge = 0f;
+    [Tooltip("敌人用（冲刺劈砍）：抬手前先跑着冲向玩家，最多冲多远（米）。0 = 不冲。玩家已经够近就不跑，直接出招")]
+    public float dashDistance = 0f;
+    [Tooltip("敌人用（冲刺劈砍）：冲刺速度（米/秒）")]
+    public float dashSpeed = 9f;
     [Tooltip("敌人用（弓箭手）：这一下是射箭，出伤害时放出一支箭，不做近身的命中判定")]
     public bool projectile = false;
     [Tooltip("敌人用（延迟攻击）：举到最高处后停住多久（秒）再砍下来，专门骗玩家提前翻滚")]
     public float windupHold = 0f;
+    [Tooltip("敌人用：这一下是跳起来砍的（抬手时人在半空），不会随机停在最高处（不然会停在空中）。Setup Enemy Animation 会自动填")]
+    public bool airborne = false;
     [Tooltip("敌人用（连招变化）：连招打到这一下之前，有多大机率收手不打了（0~1）。第一下填了没用")]
     [Range(0f, 1f)] public float comboEndChance = 0f;
     [Tooltip("破防招式（踢腿）：能踢开举着的盾，没举盾时额外造成韧性伤害")]
@@ -132,6 +138,14 @@ public class PlayerCombat : MonoBehaviour
     [Tooltip("吸附到敌人背后用多长时间（秒）。0 = 瞬间过去")]
     public float backstabSnapTime = 0.12f;
 
+    [Header("处决（敌人崩架势跪下时，在它面前按轻攻击）")]
+    [Tooltip("处决的伤害是背刺的几倍")]
+    public float riposteDamageMultiplier = 1.3f;
+    [Tooltip("离跪着的敌人多近才能处决（米），大块头会自动乘上体型")]
+    public float riposteRange = 2.8f;
+    [Tooltip("处决时把玩家吸到敌人面前多远的地方（米），大块头会自动乘上体型")]
+    public float riposteDistance = 1f;
+
     [Header("命中判定（选中角色时场景里会画出红框）")]
     public float reach = 1.8f;
     public float width = 1.6f;
@@ -176,6 +190,9 @@ public class PlayerCombat : MonoBehaviour
     CharacterController characterController;
     EnemyHealth criticalTarget; // 正在背刺的敌人
     CharacterController criticalTargetCC; // 背刺时和它之间的碰撞先关掉，才能贴到它背后
+    bool riposting;        // 这一下是处决（敌人崩架势跪着），不是背刺
+    bool riposteFromFront; // 处决时玩家在敌人前面（吸到正前方）还是后面
+    PlayerHUD hud;
     float snapSpeed;
     AttackData current;
     int comboIndex;
@@ -236,6 +253,7 @@ public class PlayerCombat : MonoBehaviour
         UpdateThrowVisuals();
 
         ReadInput();
+        ShowRipostePrompt();
         if (buffered != AttackInput.None && Time.time - bufferedAt > inputBufferTime)
             buffered = AttackInput.None;
 
@@ -317,6 +335,15 @@ public class PlayerCombat : MonoBehaviour
             current = backstab; // 在敌人背后：踢腿也算背刺
             comboIndex = 0;
             criticalTarget = target;
+            riposting = false;
+        }
+        else if ((input == AttackInput.Light || input == AttackInput.Kick) && TryFindRiposteTarget(out EnemyHealth broken, out bool inFront))
+        {
+            current = backstab; // 处决：敌人崩架势跪着，用同一个刺击动作
+            comboIndex = 0;
+            criticalTarget = broken;
+            riposting = true;
+            riposteFromFront = inFront;
         }
         else if (input == AttackInput.Kick)
         {
@@ -382,6 +409,52 @@ public class PlayerCombat : MonoBehaviour
         return best != null;
     }
 
+    /// <summary>身边有崩架势跪着的敌人：屏幕下方提示可以处决</summary>
+    void ShowRipostePrompt()
+    {
+        if (IsAttacking || controller.IsStunned || controller.IsRolling) return;
+        if (!TryFindRiposteTarget(out _, out _)) return;
+        if (hud == null) hud = FindAnyObjectByType<PlayerHUD>();
+        if (hud != null) hud.ShowPrompt("[LMB / RB] Riposte");
+    }
+
+    /// <summary>找一个可以处决的敌人：崩架势跪着、离得够近、玩家面朝它。inFront = 玩家在它前面（否则吸到背后刺）</summary>
+    bool TryFindRiposteTarget(out EnemyHealth best, out bool inFront)
+    {
+        best = null;
+        inFront = true;
+        float bestDistance = float.MaxValue;
+        foreach (var lockTarget in LockOnTarget.All)
+        {
+            var enemy = lockTarget.GetComponentInParent<EnemyHealth>();
+            if (enemy == null || !enemy.IsAlive) continue;
+            var ai = enemy.GetComponent<EnemyAI>();
+            if (ai == null || !ai.CanBeRiposted) continue;
+
+            Vector3 enemyToPlayer = transform.position - enemy.transform.position;
+            enemyToPlayer.y = 0f;
+            float distance = enemyToPlayer.magnitude;
+            float range = riposteRange * Mathf.Max(1f, enemy.transform.lossyScale.x);
+            if (distance > range || distance < 0.01f) continue;
+
+            Vector3 playerToEnemy = -enemyToPlayer;
+            Vector3 move = controller.MoveInputDirection;
+            bool facing = Vector3.Angle(transform.forward, playerToEnemy) < backstabFacingAngle
+                || (move.sqrMagnitude > 0.01f && Vector3.Angle(move, playerToEnemy) < backstabFacingAngle);
+            if (!facing) continue;
+
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = enemy;
+                Vector3 enemyForward = enemy.transform.forward;
+                enemyForward.y = 0f;
+                inFront = Vector3.Angle(enemyForward, enemyToPlayer) <= 100f;
+            }
+        }
+        return best != null;
+    }
+
     /// <summary>
     /// 背刺开始：敌人整段动作期间动不了；玩家在很短的时间里滑到敌人正后方、面朝敌人的前方
     /// （先关掉和这个敌人之间的碰撞，不然会被它的身体挡住，停在歪的位置）
@@ -401,15 +474,16 @@ public class PlayerCombat : MonoBehaviour
         HoldBackstabPosition();
     }
 
-    /// <summary>敌人正后方的那个点（和玩家脚底一样高）</summary>
+    /// <summary>敌人正后方的那个点（处决时是正前方），和玩家脚底一样高</summary>
     Vector3 BackstabSpot()
     {
         Transform enemy = criticalTarget.transform;
         Vector3 enemyForward = enemy.forward;
         enemyForward.y = 0f;
         enemyForward.Normalize();
-        float distance = backstabDistance * Mathf.Max(1f, enemy.lossyScale.x);
-        Vector3 spot = enemy.position - enemyForward * distance;
+        bool front = riposting && riposteFromFront;
+        float distance = (riposting ? riposteDistance : backstabDistance) * Mathf.Max(1f, enemy.lossyScale.x);
+        Vector3 spot = enemy.position + (front ? enemyForward : -enemyForward) * distance;
         spot.y = transform.position.y;
         return spot;
     }
@@ -442,6 +516,7 @@ public class PlayerCombat : MonoBehaviour
             Physics.IgnoreCollision(characterController, criticalTargetCC, false);
         criticalTargetCC = null;
         criticalTarget = null;
+        riposting = false;
     }
 
     void Tick()
@@ -579,7 +654,7 @@ public class PlayerCombat : MonoBehaviour
         {
             if (criticalTarget.IsAlive && !criticalTarget.Invulnerable && hitThisSwing.Add(criticalTarget))
             {
-                criticalTarget.TakeDamage(current.damage * multiplier);
+                criticalTarget.TakeDamage(current.damage * multiplier * (riposting ? riposteDamageMultiplier : 1f));
                 hitstopTimer = current.hitstop;
                 Vector3 stabPoint = criticalTarget.transform.position + Vector3.up * 1.1f * criticalTarget.transform.lossyScale.y;
                 GameFeel.Backstab(criticalTarget, stabPoint, -transform.forward + Vector3.up * 0.5f, current.hitstop);

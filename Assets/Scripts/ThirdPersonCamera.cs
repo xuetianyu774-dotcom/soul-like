@@ -64,6 +64,33 @@ public class ThirdPersonCamera : MonoBehaviour
     public float shakeFrequency = 28f;
 
     float trauma; // 0~1，被打得越重越大，慢慢减少
+
+    [Header("过场镜头（Boss 登场）")]
+    [Tooltip("切到过场镜头 / 切回来要多久（秒）")]
+    public float cinematicBlendTime = 0.9f;
+    Vector3 cinematicPosition, cinematicLookAt;
+    bool cinematic;
+    float cinematicWeight;
+
+    /// <summary>过场镜头：放在 position，看着 lookAt（每帧都可以调用来移动镜头）。会慢慢过渡过去</summary>
+    public void SetCinematic(Vector3 position, Vector3 lookAt)
+    {
+        cinematicPosition = position;
+        cinematicLookAt = lookAt;
+        cinematic = true;
+    }
+
+    /// <summary>结束过场镜头：慢慢回到玩家身后，朝 lookDirection 看</summary>
+    public void EndCinematic(Vector3 lookDirection)
+    {
+        cinematic = false;
+        lookDirection.y = 0f;
+        if (lookDirection.sqrMagnitude > 0.01f)
+        {
+            yaw = Mathf.Atan2(lookDirection.x, lookDirection.z) * Mathf.Rad2Deg;
+            pitch = 12f;
+        }
+    }
     float shakeSeed;
 
     /// <summary>震一下（GameFeel 调用）。amount 0~1，叠加但不超过 1</summary>
@@ -153,6 +180,17 @@ public class ThirdPersonCamera : MonoBehaviour
         else currentDistance = Mathf.Lerp(currentDistance, allowed, 1f - Mathf.Exp(-distanceRecoverSmooth * Time.deltaTime));
 
         transform.SetPositionAndRotation(pivot + back * currentDistance, rotation);
+
+        // 过场镜头：从平常的视角慢慢过渡过去 / 回来
+        cinematicWeight = Mathf.MoveTowards(cinematicWeight, cinematic ? 1f : 0f, Time.deltaTime / Mathf.Max(0.01f, cinematicBlendTime));
+        if (cinematicWeight > 0f)
+        {
+            float w = Mathf.SmoothStep(0f, 1f, cinematicWeight);
+            Vector3 look = cinematicLookAt - cinematicPosition;
+            Quaternion cinematicRotation = look.sqrMagnitude > 0.0001f ? Quaternion.LookRotation(look) : transform.rotation;
+            transform.SetPositionAndRotation(Vector3.Lerp(transform.position, cinematicPosition, w),
+                Quaternion.Slerp(transform.rotation, cinematicRotation, w));
+        }
         ApplyShake();
     }
 
@@ -180,6 +218,8 @@ public class ThirdPersonCamera : MonoBehaviour
                 look += Gamepad.current.rightStick.ReadValue() * gamepadSensitivity * Time.deltaTime;
         }
 
+        look *= GameSettings.CameraSpeed; // 暂停菜单里的“视角灵敏度”
+        if (GameSettings.InvertY) look.y = -look.y;
         yaw += look.x;
         pitch = Mathf.Clamp(pitch - look.y, minPitch, maxPitch);
 
@@ -250,6 +290,7 @@ public class ThirdPersonCamera : MonoBehaviour
 
     void HandleCursor()
     {
+        if (PauseMenu.Active) return; // 有暂停菜单时，鼠标由菜单管（打开时显示，关掉时锁定）
         if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
             SetCursorLocked(false);
         else if (Cursor.lockState != CursorLockMode.Locked && Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame)

@@ -7,16 +7,27 @@ using UnityEngine;
 /// </summary>
 public static class InputBlocker
 {
-    static bool blocked;
+    static bool blocked, paused;
     static int releasedFrame = -1;
 
     public static bool Blocked
     {
-        get => blocked || Time.frameCount == releasedFrame;
+        get => blocked || paused || Time.frameCount == releasedFrame;
         set
         {
             if (blocked && !value) releasedFrame = Time.frameCount;
             blocked = value;
+        }
+    }
+
+    /// <summary>暂停菜单 / 标题画面用的（和 Blocked 分开记，关菜单不会把 Boss 登场演出的“挡住”也解除）</summary>
+    public static bool Paused
+    {
+        get => paused;
+        set
+        {
+            if (paused && !value) releasedFrame = Time.frameCount;
+            paused = value;
         }
     }
 
@@ -25,6 +36,7 @@ public static class InputBlocker
     static void ResetOnPlay()
     {
         blocked = false;
+        paused = false;
         releasedFrame = -1;
     }
 }

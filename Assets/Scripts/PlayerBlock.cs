@@ -29,8 +29,10 @@ public class PlayerBlock : MonoBehaviour
     public float guardStunDuration = 0.25f;
     [Tooltip("挡住时被推开的力度是正常击退的几倍")]
     public float guardKnockbackScale = 0.5f;
-    [Tooltip("被破防后踉跄多久（秒）")]
+    [Tooltip("被破防后踉跄多久（秒）。勾了 Knockdown On Guard Break 就不用这个，改成摔倒")]
     public float guardBreakStunDuration = 1f;
+    [Tooltip("被破防（被踢、盾击，或者体力不够挡）时摔倒在地，躺一会儿再爬起来。倒地时按翻滚可以滚开")]
+    public bool knockdownOnGuardBreak = true;
 
     /// <summary>现在盾是不是举着的</summary>
     public bool IsBlocking { get; private set; }

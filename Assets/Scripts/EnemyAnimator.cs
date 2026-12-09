@@ -41,6 +41,12 @@ public class EnemyAnimator : MonoBehaviour
     [Tooltip("倒地动作从哪里开始播（0~1）。死亡动作前面有一段站着摇晃，跳过它，一挨打身体就往后倒。Setup Enemy Animation 会自动算")]
     [Range(0f, 0.95f)]
     public float knockdownStartTime = 0.38f;
+    [Tooltip("崩架势：踉跄着跪下（播完自动接着跪着喘气）")]
+    public string brokenState = "Broken";
+    [Tooltip("崩架势后站起来（把跪下的动作倒着播）")]
+    public string brokenRecoverState = "BrokenRecover";
+    [Tooltip("崩架势跪着时自动把模型抬高，膝盖、脚尖不陷进地里（跪下的动作是别的体型录的，骷髅腿的比例不一样）")]
+    public bool keepKneesAboveGround = true;
 
     [Header("举盾（盾兵）")]
     [Tooltip("举盾 / 放下盾的过渡时间（秒）")]
@@ -63,6 +69,7 @@ public class EnemyAnimator : MonoBehaviour
     Mode mode;
     int lastStaggerCount;
     DownPhase lastDown;
+    bool heldWhileBroken;
 
     void Awake()
     {
@@ -100,6 +107,49 @@ public class EnemyAnimator : MonoBehaviour
         UpdateLocomotionParameters();
         UpdateMode();
         UpdateGuard();
+    }
+
+    Vector3 modelBasePosition;
+    bool hasModelBase;
+    float appliedLift; // 现在抬高了多少（米）
+    static readonly HumanBodyBones[] LegBones =
+    {
+        HumanBodyBones.LeftFoot, HumanBodyBones.RightFoot, HumanBodyBones.LeftToes, HumanBodyBones.RightToes,
+        HumanBodyBones.LeftLowerLeg, HumanBodyBones.RightLowerLeg,
+    };
+
+    /// <summary>
+    /// 崩架势（跪下、跪着、站起来）时：动画算完以后看最低的那根腿骨，陷进地里就把模型往上抬，离开崩架势再慢慢放回去。
+    /// 在 LateUpdate 里做，这时骨头已经摆好了这一帧的姿势
+    /// </summary>
+    void LateUpdate()
+    {
+        if (animator == null || (!keepKneesAboveGround && appliedLift <= 0f)) return;
+        Transform model = animator.transform;
+        if (model == transform) return; // 动画在根物体上（不会有这种情况），不能动根物体
+        if (!hasModelBase) { modelBasePosition = model.localPosition; hasModelBase = true; }
+
+        DownPhase down = ai.Down;
+        bool kneeling = keepKneesAboveGround && (down == DownPhase.Broken || down == DownPhase.Recovering || heldWhileBroken);
+        float scale = Mathf.Max(0.01f, transform.lossyScale.y);
+        float wanted = 0f;
+        if (kneeling)
+        {
+            float lowest = float.MaxValue;
+            foreach (var bone in LegBones)
+            {
+                Transform t = animator.GetBoneTransform(bone);
+                if (t != null) lowest = Mathf.Min(lowest, t.position.y);
+            }
+            // 不抬的时候最低的骨头在哪（骨头的中心离地留 2 厘米，大块头按体型放大）
+            if (lowest < float.MaxValue)
+                wanted = Mathf.Clamp(0.02f * scale - (lowest - appliedLift - transform.position.y), 0f, 0.5f * scale);
+        }
+        float before = appliedLift;
+        appliedLift = Mathf.MoveTowards(appliedLift, wanted, 1.5f * scale * Time.deltaTime);
+        if (Mathf.Approximately(before, appliedLift) && appliedLift <= 0f) return;
+        float parentScale = model.parent != null ? Mathf.Max(0.01f, model.parent.lossyScale.y) : 1f;
+        model.localPosition = modelBasePosition + Vector3.up * (appliedLift / parentScale);
     }
 
     int guardLayerIndex = -2; // -2 = 还没找，-1 = 没有这一层
@@ -150,6 +200,39 @@ public class EnemyAnimator : MonoBehaviour
         animator.SetFloat(LocoSpeed, Mathf.Clamp(playback, 1f / maxPlaybackSpeed, maxPlaybackSpeed));
     }
 
+    float scriptedUntil = -1f;
+
+    /// <summary>
+    /// 直接播放一个动作（Boss 登场的怒吼）：seconds 秒内不会被切回站立，之后自动回到站立。
+    /// 按顺序找第一个存在的动作名，一个都没有就返回 false
+    /// </summary>
+    public bool PlayScripted(float seconds, params string[] states)
+    {
+        if (animator == null) return false;
+        foreach (var state in states)
+        {
+            int hash = Animator.StringToHash(state);
+            if (!animator.HasState(0, hash)) continue;
+            animator.CrossFadeInFixedTime(hash, 0.2f, 0, 0f);
+            mode = Mode.Attack;
+            scriptedUntil = Time.time + seconds;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>马上切到站立（不过渡、不播爬起来的动作）：Boss 登场时骨头要拼到站着的姿势上</summary>
+    public void SnapToLocomotion()
+    {
+        if (animator == null) return;
+        animator.Play(locomotionState, 0, 0f);
+        animator.Update(0f);
+        mode = Mode.Locomotion;
+        scriptedUntil = -1f;
+        lastStaggerCount = ai.StaggerCount;
+        lastDown = ai.Down;
+    }
+
     void UpdateMode()
     {
         bool dead = health != null && !health.IsAlive;
@@ -174,11 +257,19 @@ public class EnemyAnimator : MonoBehaviour
         DownPhase down = ai.Down;
         if (down != lastDown)
         {
+            // 跪着被处决：保持跪着的姿势，挨刀那一下再倒下
+            heldWhileBroken = down == DownPhase.Held && (lastDown == DownPhase.Broken || lastDown == DownPhase.Recovering);
             if (down == DownPhase.Down) PlayFrom(knockdownState, 0.08f, knockdownStartTime);
             else if (down == DownPhase.GettingUp) PlayFromEnd(getUpState, 0.15f);
+            else if (down == DownPhase.Broken)
+            {
+                // 动画状态机里还没有崩架势的动作（没重新运行 Setup Enemy Animation）：先用受击动作
+                if (!PlayFrom(brokenState, 0.08f, 0f)) Play(hitState, 0.05f);
+            }
+            else if (down == DownPhase.Recovering) PlayFrom(brokenRecoverState, 0.2f, 1f); // 倒着播：从跪着站起来
             lastDown = down;
         }
-        if (down == DownPhase.Down || down == DownPhase.GettingUp)
+        if (down == DownPhase.Down || down == DownPhase.GettingUp || down == DownPhase.Broken || down == DownPhase.Recovering || heldWhileBroken)
         {
             mode = Mode.Hit;
             lastStaggerCount = ai.StaggerCount;
@@ -195,8 +286,17 @@ public class EnemyAnimator : MonoBehaviour
             return;
         }
 
+        // 冲刺劈砍跑过去的那一段：播放跑步动画（跑完开始抬手时 OnHitStarted 会播出招动作）
+        if (ai.IsDashing)
+        {
+            if (mode != Mode.Locomotion) animator.CrossFadeInFixedTime(locomotionState, 0.15f, 0);
+            mode = Mode.Locomotion;
+            return;
+        }
+
         // 攻击动作在 OnHitStarted 里播放
         if (ai.State == EnemyState.Attack) return;
+        if (Time.time < scriptedUntil) return; // 正在播登场怒吼
 
         if (mode != Mode.Locomotion)
         {
@@ -226,12 +326,13 @@ public class EnemyAnimator : MonoBehaviour
 
     static readonly int GetUpReversedId = Animator.StringToHash("GetUpReversed");
 
-    /// <summary>从动作的某个位置（0~1）开始播</summary>
-    void PlayFrom(string state, float fade, float normalizedStart)
+    /// <summary>从动作的某个位置（0~1）开始播。没有这个动作返回 false</summary>
+    bool PlayFrom(string state, float fade, float normalizedStart)
     {
         int hash = Animator.StringToHash(state);
-        if (!animator.HasState(0, hash)) return;
+        if (!animator.HasState(0, hash)) return false;
         animator.CrossFade(hash, fade, 0, Mathf.Clamp01(normalizedStart));
+        return true;
     }
 
     /// <summary>播放一个动作，就算正在播这个动作也从头播（比如连续两次同样的攻击）</summary>

@@ -38,6 +38,7 @@ Unity 6（URP）で制作している三人称ソウルライク・アクショ�
 - 被弾材質（骨／肉／金属）によって効果音とパーティクルを切り替え
 - 敵のバリエーション：剣士（途中で止まる連撃、ランダムなディレイ、バックステップ回避＋反撃）、
   盾兵（正面の攻撃をガード、ガード後にシールドバッシュで反撃、ガード耐久、蹴りでガード崩し）、
+  狂戦士（普段は脆いが、咆哮すると赤く光って怯まない 4〜5 連撃・跳び斬りを繰り出し、その後息切れする。距離を取ってから反撃）、
   弓兵（重力のある矢、距離を取る）、巨漢。近くで回復薬を飲むと敵が一気に攻めてくる
 
 ### ボス「Bone Warden, the Ossuary King（骨の守護者）」
@@ -75,7 +76,7 @@ Unity 6（URP）で制作している三人称ソウルライク・アクショ�
 | 分類 | ファイル |
 |---|---|
 | プレイヤー | `PlayerController`, `PlayerCombat`, `PlayerBlock`, `PlayerLockOn`, `PlayerHealing`, `PlayerStats`, `PlayerSouls`, `PlayerAnimator`, `ThrowingKnife` |
-| 敵 | `EnemyAI`, `EnemyHealth`, `EnemyAnimator`, `BossFight`, `BonePile`, `EnemyArcher`, `ArcherIK`, `Arrow`, `EnemyShield` |
+| 敵 | `EnemyAI`, `EnemyHealth`, `EnemyAnimator`, `BossFight`, `BonePile`, `EnemyArcher`, `ArcherIK`, `Arrow`, `EnemyShield`, `EnemyBerserker` |
 | ワールド | `Bonfire`, `Ladder`, `ShortcutDoor`, `FogGate`, `Bloodstain`, `WorldReset`, `DamageZone`, `KillZone`, `ItemPickup` |
 | 演出／カメラ | `GameFeel`, `FootstepAudio`, `ThirdPersonCamera` |
 | UI | `UI/PlayerHUD`, `UI/BossHealthBar`, `UI/LevelUpMenu` |
@@ -109,7 +110,7 @@ Unity 6（URP）で制作している三人称ソウルライク・アクショ�
 
 - [ ] レベル拡張：細い橋の骨の穴、2 つ目の篝火がある礼拝堂、上層通路でつながるループ
 - [ ] アイテム、隠し壁、任意エリア（エレベーターで降りる地下墓所と中ボス）
-- [ ] 新しい敵（盾持ちスケルトン、弓兵）
+- [x] 新しい敵（盾持ちスケルトン、弓兵、狂戦士）
 - [ ] タイトル画面、ポーズメニュー、設定
 - [ ] セーブ機能
 - [ ] グレーボックスのアート差し替え

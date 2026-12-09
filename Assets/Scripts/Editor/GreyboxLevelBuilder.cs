@@ -261,6 +261,10 @@ public static class GreyboxLevelBuilder
         Torch(passage, "Torch_Top", new Vector3(12f - Wall * 0.5f, 5.5f, 27f), Vector3.left);
         Torch(passage, "Torch_Door", new Vector3(12f - Wall * 0.5f, 2.5f, 3f), Vector3.left);
 
+        // 狂战士：守着捷径门，看到玩家从楼梯下来就吼。走廊窄，躲它的狂暴要往后（楼梯上）退
+        var enemies = Group(passage, "Enemies");
+        BerserkerEnemy(enemies, "Passage", new Vector3(10.5f, 0f, 9f), Vector3.forward);
+
         BuildShortcutDoor(passage, new Vector3(6f, 0f, 0f));
     }
 
@@ -531,6 +535,13 @@ public static class GreyboxLevelBuilder
     static void ShieldEnemy(Transform parent, string name, Vector3 localPosition, Vector3 localFacing)
     {
         var enemy = SoulLikeSceneSetup.CreateShieldman(parent, "Shield_" + name, parent.TransformPoint(localPosition));
+        enemy.transform.rotation = parent.rotation * Quaternion.LookRotation(localFacing);
+    }
+
+    /// <summary>狂战士骷髅（名字前面自动加 Berserker_，Apply Combat Update 按名字认）</summary>
+    static void BerserkerEnemy(Transform parent, string name, Vector3 localPosition, Vector3 localFacing)
+    {
+        var enemy = SoulLikeSceneSetup.CreateBerserker(parent, "Berserker_" + name, parent.TransformPoint(localPosition));
         enemy.transform.rotation = parent.rotation * Quaternion.LookRotation(localFacing);
     }
 

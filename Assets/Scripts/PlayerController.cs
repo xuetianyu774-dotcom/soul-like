@@ -37,7 +37,13 @@ public class PlayerController : MonoBehaviour
 
     [Header("受击")]
     [Tooltip("被打中后多久不能行动（秒）")]
-    public float hitStunDuration = 0.35f;
+    public float hitStunDuration = 0.5f;
+    [Tooltip("被重击（一下掉很多血，见 PlayerStats 的 Heavy Hit Damage）后多久不能行动（秒）。Setup Player Animation 会按动作长度自动填")]
+    public float heavyHitStunDuration = 0.85f;
+    [Tooltip("被重击时往后推的速度（米/秒）：最少")]
+    public float heavyKnockbackMin = 6f;
+    [Tooltip("被重击时往后推的速度（米/秒）：最多")]
+    public float heavyKnockbackMax = 9f;
 
     [Header("摔落")]
     [Tooltip("从多高摔下来开始掉血（米）")]
@@ -64,8 +70,28 @@ public class PlayerController : MonoBehaviour
     /// <summary>当前按的移动方向（已换算成相对相机，世界坐标）。没按就是零。</summary>
     public Vector3 MoveInputDirection { get; private set; }
 
-    /// <summary>是否正处于被打中的硬直</summary>
+    /// <summary>是否正处于被打中的硬直（被打倒在地上也算）</summary>
     public bool IsStunned => hitStunTimer > 0f;
+
+    [Header("被打倒（盾被破防时）")]
+    [Tooltip("往后倒下去要多久（秒）。Setup Player Animation 会按摔倒动作的长度自动设置")]
+    public float knockdownFallTime = 1.2f;
+    [Tooltip("倒地后躺多久才开始爬（秒）")]
+    public float knockdownLieTime = 0.3f;
+    [Tooltip("爬起来要多久（秒）。Setup Player Animation 会按起身动作的长度自动设置")]
+    public float getUpTime = 1.5f;
+    [Tooltip("躺在地上时按翻滚可以直接滚开，不用等慢慢爬起来")]
+    public bool rollToRecover = true;
+
+    /// <summary>被打倒了：倒下 → 躺着 → 爬起来，整段时间不能动、也不会再挨打</summary>
+    public bool IsKnockedDown => knockdownTimer > 0f;
+    /// <summary>被打倒后正在爬起来</summary>
+    public bool IsGettingUp => IsKnockedDown && knockdownTimer <= getUpTime;
+    /// <summary>已经倒在地上了（可以翻滚起身）</summary>
+    public bool IsOnGround => IsKnockedDown && KnockdownTotal - knockdownTimer >= knockdownFallTime;
+    /// <summary>被打倒的次数（动画脚本用它重播摔倒动作）</summary>
+    public int KnockdownCount { get; private set; }
+    float KnockdownTotal => knockdownFallTime + knockdownLieTime + getUpTime;
 
     /// <summary>用盾挡住攻击后，被震得退一小步（不能动，但盾还举着）</summary>
     public bool IsGuardStunned => guardStunTimer > 0f;
@@ -75,6 +101,12 @@ public class PlayerController : MonoBehaviour
 
     /// <summary>被打中的次数，每次被打中加 1（动画脚本用它来重播受击动作）</summary>
     public int HitCount { get; private set; }
+
+    /// <summary>上一次被打中是不是重击（动画脚本用它挑受击动作）</summary>
+    public bool LastHitHeavy { get; private set; }
+
+    /// <summary>上一次被打中时被推向哪边（水平、长度 1）：身体往这边晃</summary>
+    public Vector3 LastHitDirection { get; private set; }
 
     /// <summary>
     /// 被篝火等互动接管：不能移动、翻滚、攻击、喝药、举盾，动作由互动脚本播放。
@@ -93,7 +125,9 @@ public class PlayerController : MonoBehaviour
     float verticalVelocity;
     float hitStunTimer;
     float guardStunTimer;
+    float knockdownTimer;
     Vector3 knockbackVelocity;
+    float knockbackDecay = 20f; // 击退速度每秒减多少（重击减得慢，滑得远）
     float rollTimer;
     float cooldownTimer;
     float rollBufferTimer;
@@ -150,6 +184,7 @@ public class PlayerController : MonoBehaviour
         cooldownTimer -= Time.deltaTime;
         hitStunTimer -= Time.deltaTime;
         guardStunTimer -= Time.deltaTime;
+        knockdownTimer -= Time.deltaTime;
         rollBufferTimer -= Time.deltaTime;
 
         // 空格：短按松开 = 翻滚，按住 = 冲刺
@@ -167,10 +202,13 @@ public class PlayerController : MonoBehaviour
 
         // 攻击中只有收招后半段才能翻滚取消；被打中硬直、喝药时不能翻滚
         bool attackAllowsRoll = combat == null || combat.CanBeCanceled;
-        if (rollBufferTimer > 0f && !dead && !IsRolling && !IsStunned && !IsGuardStunned && !IsDrinking && attackAllowsRoll
+        // 倒在地上时按翻滚：直接滚开起身（爬起来的那段时间不用等）
+        bool wakeRoll = rollToRecover && IsOnGround;
+        if (rollBufferTimer > 0f && !dead && !IsRolling && (!IsStunned || wakeRoll) && !IsGuardStunned && !IsDrinking && attackAllowsRoll
             && cooldownTimer <= 0f && controller.isGrounded && HasStamina())
         {
             rollBufferTimer = 0f;
+            if (wakeRoll) { knockdownTimer = 0f; hitStunTimer = 0f; knockbackVelocity = Vector3.zero; }
             StartRoll(moveDirection);
         }
 
@@ -180,7 +218,7 @@ public class PlayerController : MonoBehaviour
         {
             // 被击退，速度慢慢减到 0
             horizontal = knockbackVelocity;
-            knockbackVelocity = Vector3.MoveTowards(knockbackVelocity, Vector3.zero, 20f * Time.deltaTime);
+            knockbackVelocity = Vector3.MoveTowards(knockbackVelocity, Vector3.zero, knockbackDecay * Time.deltaTime);
         }
         else if (IsRolling)
         {
@@ -302,17 +340,37 @@ public class PlayerController : MonoBehaviour
         return (held && dodgeHoldTime >= rollTapTime) || stickSprint;
     }
 
-    /// <summary>被打中：打断攻击，硬直一小会儿，往 knockback 方向被推开。stunDuration &lt; 0 表示用默认硬直时间。</summary>
-    public void ApplyHit(Vector3 knockback, float stunDuration = -1f)
+    /// <summary>
+    /// 被打中：打断攻击，硬直一小会儿，往 knockback 方向被推开。stunDuration &lt; 0 表示用默认硬直时间。
+    /// heavy = 重击：踉跄后退的大动作，硬直更久，被推得更远。
+    /// </summary>
+    public void ApplyHit(Vector3 knockback, float stunDuration = -1f, bool heavy = false)
     {
         if (combat != null) combat.Cancel();
         if (healing != null) healing.Cancel(); // 喝药被打断
+        LastHitHeavy = heavy;
         HitCount++;
-        hitStunTimer = stunDuration >= 0f ? stunDuration : hitStunDuration;
+        hitStunTimer = stunDuration >= 0f ? stunDuration : heavy ? heavyHitStunDuration : hitStunDuration;
         guardStunTimer = 0f;
         rollBufferTimer = 0f;
         knockback.y = 0f;
+        bool hasPush = knockback.sqrMagnitude > 0.0001f;
+        LastHitDirection = hasPush ? knockback.normalized : -transform.forward;
+        if (heavy && hasPush)
+            knockback = knockback.normalized * Mathf.Clamp(knockback.magnitude * 1.3f, heavyKnockbackMin, heavyKnockbackMax);
+        knockbackDecay = heavy ? 14f : 20f;
         knockbackVelocity = knockback;
+    }
+
+    /// <summary>
+    /// 被打倒（盾被破防时）：往后摔倒，躺一会儿再爬起来。整段时间不能动，但也不会再挨打（倒地无敌）。
+    /// 倒在地上以后按翻滚可以直接滚开。
+    /// </summary>
+    public void ApplyKnockdown(Vector3 knockback)
+    {
+        ApplyHit(knockback, KnockdownTotal, true); // 打断攻击、喝药，整段时间都算硬直；按重击推开
+        knockdownTimer = KnockdownTotal;
+        KnockdownCount++;
     }
 
     /// <summary>用盾挡住了攻击：被震退一小步，盾还举着</summary>
@@ -320,6 +378,7 @@ public class PlayerController : MonoBehaviour
     {
         guardStunTimer = stunDuration;
         knockback.y = 0f;
+        knockbackDecay = 20f;
         knockbackVelocity = knockback;
     }
 

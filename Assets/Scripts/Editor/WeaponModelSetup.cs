@@ -22,7 +22,7 @@ public static class WeaponModelSetup
     /// <summary>盾背离挂点多远（米，朝外为正）。盾贴进手臂就调大，离手臂太远就调小。</summary>
     const float ShieldBackOffset = 0.02f;
 
-    struct MaterialSpec
+    public struct MaterialSpec
     {
         public string name;          // 和 Blender 里的材质名一样
         public Color linearColor;    // Blender 里填的颜色（线性空间）
@@ -81,6 +81,18 @@ public static class WeaponModelSetup
         var model = Install(sword, SwordModelPath, SwordChildName, SwordMaterials, readable: false);
         if (model == null) return false;
         AlignSword(sword, model);
+        return true;
+    }
+
+    /// <summary>
+    /// 任意一把剑形武器（比如 Boss 的脊椎砍刀）：最长的方向当刀身，原点（握柄中间）对准挂点。
+    /// 挂点的 Z 轴 = 刀尖方向，Y 轴 = 刀面的法线（手背方向）。模型不存在时返回 false。
+    /// </summary>
+    public static bool EquipBlade(Transform pivot, string modelPath, string childName, MaterialSpec[] materials)
+    {
+        var model = Install(pivot, modelPath, childName, materials, readable: false);
+        if (model == null) return false;
+        AlignSword(pivot, model);
         return true;
     }
 

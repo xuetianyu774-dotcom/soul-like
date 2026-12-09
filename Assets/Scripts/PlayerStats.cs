@@ -19,6 +19,12 @@ public class PlayerStats : MonoBehaviour
     [Tooltip("用掉体力后，停顿多少秒才开始恢复")]
     public float staminaRegenDelay = 0.8f;
 
+    [Header("受击反应（只决定动作有多大，不影响伤害）")]
+    [Tooltip("一下的分量（伤害 × 敌人的 Hit Impact）到这么多 → 重受击：踉跄着往后退，硬直更久")]
+    public float heavyHitDamage = 27f;
+    [Tooltip("一下的分量到这么多 → 直接被打倒在地（Boss 的砸地、飞扑）。0 = 不会被打倒")]
+    public float knockdownHitDamage = 60f;
+
     [Header("死亡")]
     [Tooltip("死亡后多少秒复活")]
     public float respawnDelay = 3f;
@@ -76,12 +82,15 @@ public class PlayerStats : MonoBehaviour
     /// 受到伤害。返回 true 表示真的打中了，false 表示被无敌帧躲掉或已经死了。
     /// knockback：把玩家往哪个方向击退（速度，米/秒），不需要就不填。
     /// guardBreak：破防招式（敌人的踢腿、盾击）：举着盾挡住了也会被打破防。
+    /// impact：这一下有多重（决定受击动作大小，不影响伤害）。不填 = 按伤害算；Boss、大块头会填得比伤害大。
     /// </summary>
-    public bool TakeDamage(float amount, Vector3 knockback = default, bool guardBreak = false)
+    public bool TakeDamage(float amount, Vector3 knockback = default, bool guardBreak = false, float impact = -1f)
     {
+        float weight = impact >= 0f ? impact : amount;
         if (IsDead) return false;
         if (controller != null && controller.IsRolling) return false; // 无敌帧
         if (combat != null && combat.IsInvulnerable) return false;    // 背刺中无敌
+        if (controller != null && controller.IsKnockedDown) return false; // 被打倒在地上：无敌，不会被追着砍
 
         // 举着盾、而且攻击是从正面来的：用体力挡
         bool blocked = false, guardBroken = false;
@@ -109,8 +118,12 @@ public class PlayerStats : MonoBehaviour
         }
         else if (controller != null)
         {
-            if (!blocked)
-                controller.ApplyHit(knockback); // 被打中会踉跄一下
+            if (!blocked && knockdownHitDamage > 0f && weight >= knockdownHitDamage)
+                controller.ApplyKnockdown(knockback); // 特别重的一下（Boss 砸地）：直接被打倒在地
+            else if (!blocked)
+                controller.ApplyHit(knockback, -1f, weight >= heavyHitDamage); // 被打中会踉跄一下，重击踉跄着后退
+            else if (guardBroken && block.knockdownOnGuardBreak)
+                controller.ApplyKnockdown(knockback); // 破防：被打得摔倒在地
             else if (guardBroken)
                 controller.ApplyHit(knockback, block.guardBreakStunDuration); // 破防：踉跄很久
             else

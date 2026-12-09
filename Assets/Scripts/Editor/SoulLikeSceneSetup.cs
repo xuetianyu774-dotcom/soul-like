@@ -492,6 +492,22 @@ public static class SoulLikeSceneSetup
         return shieldman;
     }
 
+    /// <summary>狂战士：平时脆，怒吼后狂暴连砍；名字要以 Berserker 开头（Apply Combat Update 按名字认）</summary>
+    internal static GameObject CreateBerserker(Transform parent, string name, Vector3 position)
+    {
+        var berserker = CreateHostile(parent, name, position, 1f,
+            GetOrCreateMaterial("Berserker", new Color(0.4f, 0.18f, 0.14f)));
+        var health = berserker.GetComponent<EnemyHealth>();
+        health.maxHealth = 120f;
+        health.soulReward = 200;
+        health.respawnTime = 0f;
+        var berserkerAI = berserker.GetComponent<EnemyAI>();
+        berserkerAI.poise = 30f;
+        berserker.AddComponent<EnemyBerserker>();
+        EnemyMovesets.ApplyBerserker(berserkerAI);
+        return berserker;
+    }
+
     /// <summary>巨汉：慢、血厚、伤害高、范围大、几乎打不出硬直</summary>
     internal static GameObject CreateBrute(Transform parent, string name, Vector3 position)
     {

@@ -39,6 +39,7 @@ and a combat system built around stamina, poise, backstabs and hit feel.
 - Hit material system (bone / flesh / metal) chooses sound and particles
 - Enemy variety: swordsmen (combos that may stop early, random feint delays, backstep dodge + counter),
   shield skeletons (block frontal hits, shield-bash counter, guard meter, kicks break the guard),
+  berserkers (fragile until they roar, then glow red and chain unstoppable 4-5 hit combos and leaps, then pant — back off and punish),
   archers (arrows with gravity, keep distance), brutes; enemies punish the player for drinking a flask nearby
 
 ### Boss — "Bone Warden, the Ossuary King"
@@ -76,7 +77,7 @@ and a combat system built around stamina, poise, backstabs and hit feel.
 | Area | Files |
 |---|---|
 | Player | `PlayerController`, `PlayerCombat`, `PlayerBlock`, `PlayerLockOn`, `PlayerHealing`, `PlayerStats`, `PlayerSouls`, `PlayerAnimator`, `ThrowingKnife` |
-| Enemies | `EnemyAI`, `EnemyHealth`, `EnemyAnimator`, `BossFight`, `BonePile`, `EnemyArcher`, `ArcherIK`, `Arrow`, `EnemyShield` |
+| Enemies | `EnemyAI`, `EnemyHealth`, `EnemyAnimator`, `BossFight`, `BonePile`, `EnemyArcher`, `ArcherIK`, `Arrow`, `EnemyShield`, `EnemyBerserker` |
 | World | `Bonfire`, `Ladder`, `ShortcutDoor`, `FogGate`, `Bloodstain`, `WorldReset`, `DamageZone`, `KillZone`, `ItemPickup` |
 | Feel / camera | `GameFeel`, `FootstepAudio`, `ThirdPersonCamera` |
 | UI | `UI/PlayerHUD`, `UI/BossHealthBar`, `UI/LevelUpMenu` |
@@ -110,7 +111,7 @@ and a combat system built around stamina, poise, backstabs and hit feel.
 
 - [ ] Bigger level: bone pit with narrow bridges, chapel with a second bonfire, upper walkway loop
 - [ ] Item pickups, illusory wall, lift down to an optional crypt with a mini-boss
-- [ ] New enemy types (shield skeleton, archer)
+- [x] New enemy types (shield skeleton, archer, berserker)
 - [ ] Title screen, pause menu, settings
 - [ ] Save system
 - [ ] Art pass on the greybox level

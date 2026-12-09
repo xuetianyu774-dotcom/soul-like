@@ -38,8 +38,11 @@ public class GameFeel : MonoBehaviour
     [Range(0f, 1f)] public float sfxVolume = 0.8f;
     [Range(0f, 1f)] public float ambientVolume = 0.35f;
     [Range(0f, 1f)] public float musicVolume = 0.5f;
-    [Tooltip("背景音乐（可选）。拖一个音乐文件进来就会循环播放")]
+    [Tooltip("平时的背景音乐（可选）。拖一个音乐文件进来就会循环播放；Boss 战时自动淡出，打完再淡入。\n" +
+             "Tools → Soul-like → Setup Music 会自动填")]
     public AudioClip music;
+    [Tooltip("平时音乐淡入要几秒（淡出固定 1.5 秒左右）")]
+    public float musicFadeInTime = 4f;
     [Tooltip("音效有多少是“立体声位置”：0 = 不管远近一样大，1 = 完全按位置（远了就小声）")]
     [Range(0f, 1f)] public float spatialBlend = 0.6f;
 
@@ -93,12 +96,36 @@ public class GameFeel : MonoBehaviour
     AudioSource ambientSource, musicSource;
     ParticleSystem sparks, dust, blood, chips;
     float ambientDuck = 1f, ambientDuckTarget = 1f;
+    float musicDuck = 1f, musicDuckTarget = 1f, musicDelay;
+
+    /// <summary>
+    /// 平时的背景音乐调大调小（Boss 战时调成 0）。1 = 正常，0 = 静音，会慢慢过渡；
+    /// delay = 等几秒再开始变（打赢 Boss 后先安静一会儿）
+    /// </summary>
+    public static void SetMusicLevel(float level, float delay = 0f)
+    {
+        var feel = Instance;
+        if (feel == null) return;
+        feel.musicDuckTarget = Mathf.Clamp01(level);
+        feel.musicDelay = Mathf.Max(0f, delay);
+    }
 
     /// <summary>环境音调小（Boss 战有音乐时）。1 = 正常，0 = 静音，会慢慢过渡</summary>
     public static void SetAmbientLevel(float level)
     {
         var feel = Instance;
         if (feel != null) feel.ambientDuckTarget = Mathf.Clamp01(level);
+    }
+
+    /// <summary>骷髅散架：哗啦一声，一团骨灰，飞出一把碎骨片</summary>
+    public static void BonesCollapse(Vector3 center, float scale)
+    {
+        var feel = Instance;
+        if (feel == null) return;
+        Play(Sfx.HitBoneHeavy, center, 0.9f, Random.Range(0.75f, 0.9f) / Mathf.Max(0.7f, scale));
+        feel.EmitDust(center, Vector3.up, Mathf.RoundToInt(14 * scale), 1.1f * scale, HitMaterial.Bone);
+        feel.EmitBoneChips(center + Vector3.up * 0.3f * scale, Vector3.up, Mathf.RoundToInt(12 * scale), 2.5f);
+        Shake(0.15f);
     }
 
     /// <summary>冲击波：一圈尘土往外扩散（Boss 砸地）</summary>
@@ -163,11 +190,20 @@ public class GameFeel : MonoBehaviour
     {
         float master = masterVolume;
         ambientDuck = Mathf.MoveTowards(ambientDuck, ambientDuckTarget, Time.deltaTime * 0.5f);
-        if (ambientSource != null) ambientSource.volume = ambientVolume * master * ambientDuck;
+        if (ambientSource != null) ambientSource.volume = ambientVolume * master * ambientDuck * GameSettings.AmbientVolume;
         if (musicSource != null)
         {
             if (music != null && musicSource.clip != music) { musicSource.clip = music; musicSource.Play(); }
-            musicSource.volume = musicVolume * master;
+            if (musicDelay > 0f) musicDelay -= Time.deltaTime;
+            else
+            {
+                float speed = musicDuckTarget > musicDuck ? 1f / Mathf.Max(0.1f, musicFadeInTime) : 0.7f;
+                musicDuck = Mathf.MoveTowards(musicDuck, musicDuckTarget, Time.deltaTime * speed);
+            }
+            musicSource.volume = musicVolume * master * musicDuck * GameSettings.MusicVolume;
+            // 完全静音时暂停（之后从停下的地方接着放），调大时接着放
+            if (musicDuck <= 0f) { if (musicSource.isPlaying) musicSource.Pause(); }
+            else if (!musicSource.isPlaying && musicSource.clip != null) musicSource.UnPause();
         }
     }
 
@@ -249,7 +285,7 @@ public class GameFeel : MonoBehaviour
         source.transform.position = position;
         source.spatialBlend = spatialBlend;
         source.pitch = pitch * Random.Range(0.93f, 1.07f);
-        source.volume = Mathf.Clamp01(volume * sfxVolume * masterVolume);
+        source.volume = Mathf.Clamp01(volume * sfxVolume * masterVolume * GameSettings.SfxVolume);
         source.clip = list[index];
         source.Play();
     }

@@ -4,7 +4,8 @@ using UnityEngine;
 /// <summary>
 /// Boss 战流程（挂在 Boss 身上，Boss 本身还是普通的 EnemyAI + EnemyHealth）：
 ///   1. 平时 Boss 散架躺在地上（沉睡、打不动）
-///   2. 玩家穿过雾门走进 Boss 房：雾门锁上，屏幕下方出现 Boss 名字和血条，音乐响起，Boss 爬起来
+///   2. 玩家穿过雾门走进 Boss 房：雾门锁上，登场演出（BossIntro：黑烟把地上的骨头拼起来、燃起火焰），
+///      怒吼的同时屏幕下方出现 Boss 名字和血条，音乐响起（没有 BossIntro 时：Boss 直接爬起来）
 ///   3. 血量降到一半：Boss 散架倒下、重新拼起来（这段时间打不动），进入第二阶段：
 ///      出招更快、伤害更高、多了新招式（延迟砸、四连击、连续飞扑），砸地时会放冲击波，身上亮起红光
 ///   4. 打败：大字横幅、雾门消散、Boss 房里出现篝火；以后休息、死亡都不会让它复活
@@ -43,12 +44,24 @@ public class BossFight : MonoBehaviour
     [Tooltip("冲击波往外扩散的速度（米/秒）：跑不掉，要翻滚躲")]
     public float shockwaveSpeed = 14f;
 
-    [Header("音乐（空着就用 Assets/Resources/Music 里的 boss_phase1 / boss_phase2）")]
+    [Header("登场演出")]
+    [Tooltip("开场时黑烟把地上的骨头拼成 Boss，再燃起火焰、怒吼（自动加上 Boss Intro，需要 OssuaryWardenFX）。取消勾选 = 直接爬起来")]
+    public bool assembleIntro = true;
+    [Tooltip("怒吼后过多久把操作还给玩家（秒）")]
+    public float introRoarTime = 1.8f;
+
+    [Header("战吼（开场爬起来后、进第二阶段时）")]
+    [Tooltip("招式表里战吼那一招的名字（伤害 0）。这招只在这两个时候用，不会被随机挑到；招式表里没有这招就不吼")]
+    public string warCryPattern = "War Cry";
+
+    [Header("音乐（空着就用 Assets/Resources/Music 里的 boss_phase1 / boss_phase2；Tools → Soul-like → Setup Music 会自动填）")]
     [Tooltip("第一阶段的音乐")]
     public AudioClip musicPhase1;
     [Tooltip("第二阶段叠加上去的一层（和第一层一样长、同时播放）")]
     public AudioClip musicPhase2Layer;
     [Range(0f, 1f)] public float musicVolume = 0.6f;
+    [Tooltip("打赢后安静几秒，平时的音乐再慢慢回来")]
+    public float victorySilence = 10f;
 
     public bool InFight { get; private set; }
     public bool Defeated { get; private set; }
@@ -65,6 +78,9 @@ public class BossFight : MonoBehaviour
     float baseMoveSpeed, baseActionSpeed, baseDamage;
     bool transforming;
     bool pendingDormant = true;
+    BossIntro intro;
+    bool introPlayed;      // 已经看过一次登场演出（重新挑战时加快）
+    bool blockingInput;    // 登场演出时挡住了玩家的操作
     float musicTargetA, musicTargetB;
 
     void Awake()
@@ -94,7 +110,13 @@ public class BossFight : MonoBehaviour
         glow.intensity = 0f;
         glow.shadows = LightShadows.None;
         glow.enabled = false;
+
+        // 登场演出：骨头散在地上，开战时被黑烟拼起来（只有骨冢守墓人这种一块块骨头拼成的模型能用）
+        intro = GetComponent<BossIntro>();
+        if (intro == null && assembleIntro && GetComponent<OssuaryWardenFX>() != null) intro = gameObject.AddComponent<BossIntro>();
     }
+
+    bool UseIntro => intro != null && intro.enabled && assembleIntro;
 
     void OnEnable()
     {
@@ -102,6 +124,24 @@ public class BossFight : MonoBehaviour
         health.Died += OnDied;
         health.Respawned += OnRespawned;
         ai.ActiveStarted += OnActiveStarted;
+        if (ai.PatternFilter == null) ai.PatternFilter = NotWarCry;
+    }
+
+    /// <summary>平时挑招式时跳过战吼（战吼只在开场、进第二阶段时由这里安排）</summary>
+    bool NotWarCry(EnemyAttackPattern pattern) => pattern.name != warCryPattern;
+
+    bool HasWarCry()
+    {
+        if (ai.patterns == null || string.IsNullOrEmpty(warCryPattern)) return false;
+        foreach (var p in ai.patterns)
+            if (p != null && p.name == warCryPattern) return true;
+        return false;
+    }
+
+    /// <summary>爬起来以后马上战吼一声（招式表里没有这招就什么都不做）</summary>
+    void QueueWarCry()
+    {
+        if (!string.IsNullOrEmpty(warCryPattern)) ai.QueuePattern(warCryPattern, 0.1f, 2.5f);
     }
 
     void OnDisable()
@@ -110,7 +150,9 @@ public class BossFight : MonoBehaviour
         health.Died -= OnDied;
         health.Respawned -= OnRespawned;
         ai.ActiveStarted -= OnActiveStarted;
+        if (ai.PatternFilter == NotWarCry) ai.PatternFilter = null;
         if (player != null) player.Died -= OnPlayerDied;
+        ReleaseInput();
     }
 
     AudioSource CreateMusicSource(AudioClip clip)
@@ -140,6 +182,7 @@ public class BossFight : MonoBehaviour
             ai.SetDormant();
             health.Invulnerable = true;
             if (lockTarget != null) lockTarget.enabled = false; // 躺着的时候锁定不了
+            if (UseIntro) intro.Scatter(); // 骨头散在地上
         }
 
         if (!InFight && !Defeated && health.IsAlive && player != null && !player.IsDead && PlayerEnteredArena())
@@ -149,8 +192,8 @@ public class BossFight : MonoBehaviour
 
         // 音乐淡入淡出
         float fade = Time.deltaTime * 0.6f;
-        musicA.volume = Mathf.MoveTowards(musicA.volume, musicTargetA * musicVolume, fade);
-        musicB.volume = Mathf.MoveTowards(musicB.volume, musicTargetB * musicVolume, fade);
+        musicA.volume = Mathf.MoveTowards(musicA.volume, musicTargetA * musicVolume * GameSettings.MusicVolume, fade);
+        musicB.volume = Mathf.MoveTowards(musicB.volume, musicTargetB * musicVolume * GameSettings.MusicVolume, fade);
         if (musicA.isPlaying && musicA.volume <= 0f && musicTargetA <= 0f) { musicA.Stop(); musicB.Stop(); }
 
         // 第二阶段的红光一闪一闪
@@ -175,19 +218,67 @@ public class BossFight : MonoBehaviour
 
         if (bar == null) bar = BossHealthBar.Create(bossName);
         bar.SetHealth(health.Health / health.maxHealth, true);
-        bar.Show(true);
-
-        // 音乐：两层同时开始播放（保证对齐），第二层先静音，第二阶段再淡入
-        if (musicA.clip != null)
-        {
-            musicA.Play();
-            if (musicB.clip != null) { musicB.timeSamples = 0; musicB.Play(); }
-            musicTargetA = 1f;
-            musicTargetB = 0f;
-        }
         GameFeel.SetAmbientLevel(0.3f);
+        GameFeel.SetMusicLevel(0f); // 平时的音乐淡出
 
+        if (UseIntro)
+        {
+            StartCoroutine(IntroSequence());
+            return;
+        }
+        bar.Show(true);
+        StartMusic();
         StartCoroutine(WakeUpSequence());
+    }
+
+    /// <summary>音乐：两层同时开始播放（保证对齐），第二层先静音，第二阶段再淡入</summary>
+    void StartMusic()
+    {
+        if (musicA.clip == null) return;
+        musicA.Play();
+        if (musicB.clip != null) { musicB.timeSamples = 0; musicB.Play(); }
+        musicTargetA = 1f;
+        musicTargetB = 0f;
+    }
+
+    /// <summary>登场演出：黑烟拼骨头 → 点火 → 怒吼（这时出现名字、血条、音乐）→ 把操作还给玩家</summary>
+    IEnumerator IntroSequence()
+    {
+        InputBlocker.Blocked = true;
+        blockingInput = true;
+        float speed = introPlayed ? intro.retrySpeed : 1f;
+        yield return intro.Assemble(speed);
+        introPlayed = true;
+        if (!InFight) yield break;
+
+        // 怒吼：Boss 还站在原地、镜头还对着它；吼的同时出现名字、血条和音乐
+        float roarTime = introRoarTime / speed;
+        float roarAt = 0.35f / speed; // 张嘴吼出来的那一刻
+        var animatorDriver = GetComponent<EnemyAnimator>();
+        if (animatorDriver != null) animatorDriver.PlayScripted(roarTime, "WarCry", "Roar");
+        yield return new WaitForSeconds(roarAt);
+        if (!InFight) yield break;
+        GameFeel.Play(Sfx.BossRoar, transform.position + Vector3.up * 2f, 1f);
+        GameFeel.Shake(0.5f);
+        bar.Show(true);
+        StartMusic();
+
+        yield return new WaitForSeconds(Mathf.Max(0f, roarTime - roarAt));
+        if (!InFight) yield break;
+
+        // 吼完：开打，把操作还给玩家
+        ai.ReleaseHold();
+        health.Invulnerable = false;
+        if (lockTarget != null) lockTarget.enabled = true;
+        intro.EndCamera();
+        ReleaseInput();
+    }
+
+    void ReleaseInput()
+    {
+        if (!blockingInput) return;
+        blockingInput = false;
+        InputBlocker.Blocked = false;
     }
 
     IEnumerator WakeUpSequence()
@@ -202,6 +293,7 @@ public class BossFight : MonoBehaviour
         if (!InFight) yield break;
         health.Invulnerable = false;
         if (lockTarget != null) lockTarget.enabled = true;
+        QueueWarCry();
     }
 
     // ===================== 第二阶段 =====================
@@ -223,10 +315,12 @@ public class BossFight : MonoBehaviour
         // ……重新拼起来，开始爬的时候吼一声
         while (InFight && ai.Down == DownPhase.Down) yield return null;
         if (!InFight) { transforming = false; yield break; }
-        GameFeel.Play(Sfx.BossRoar, transform.position + Vector3.up * 2f, 1f, 0.85f);
+        if (!HasWarCry()) GameFeel.Play(Sfx.BossRoar, transform.position + Vector3.up * 2f, 1f, 0.85f); // 有战吼的话爬起来后再吼
         GameFeel.Play(Sfx.Shockwave, transform.position, 0.8f);
         GameFeel.ShockwaveRing(transform.position, 4f);
         GameFeel.Shake(0.7f);
+        var fx = GetComponent<OssuaryWardenFX>();
+        if (fx != null) fx.FloorFireBurst(transform.position, 3f);
         glow.enabled = true;
         glow.intensity = 6f;
         musicTargetB = 1f;
@@ -241,12 +335,20 @@ public class BossFight : MonoBehaviour
         ai.damageMultiplier = baseDamage * phase2Damage;
         health.Invulnerable = false;
         transforming = false;
+        QueueWarCry();
     }
 
     // ===================== 冲击波 =====================
 
     void OnActiveStarted(AttackData hit)
     {
+        // 战吼吼出来的那一刻：吼声 + 震屏
+        if (hit.damage <= 0f && !hit.projectile && hit.name == warCryPattern)
+        {
+            GameFeel.Play(Sfx.BossRoar, transform.position + Vector3.up * 2f, 1f, InPhase2 ? 0.85f : 1f);
+            GameFeel.Shake(0.5f);
+            return;
+        }
         if (!InPhase2 || string.IsNullOrEmpty(shockwaveKeyword) || !hit.name.Contains(shockwaveKeyword)) return;
         Vector3 center = transform.position + transform.forward * ai.reach * 0.7f;
         StartCoroutine(Shockwave(center));
@@ -289,6 +391,11 @@ public class BossFight : MonoBehaviour
         StopAllCoroutines();
         EndFight();
         glow.enabled = false;
+        if (UseIntro)
+        {
+            health.KeepBody = true; // 骨头散在地上，不消失
+            intro.Collapse();
+        }
 
         GameFeel.Play(Sfx.Victory, transform.position, 1f);
         GameFeel.Shake(0.5f);
@@ -321,11 +428,14 @@ public class BossFight : MonoBehaviour
     {
         InFight = false;
         transforming = false;
+        if (intro != null) intro.Abort();
+        ReleaseInput();
         SetGatesLocked(false);
         if (bar != null) bar.Show(false);
         musicTargetA = 0f;
         musicTargetB = 0f;
         GameFeel.SetAmbientLevel(1f);
+        GameFeel.SetMusicLevel(1f, Defeated ? victorySilence : 3f); // 平时的音乐回来（打赢了先安静一会儿）
     }
 
     void OnRespawned()

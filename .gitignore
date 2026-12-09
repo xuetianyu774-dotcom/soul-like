@@ -123,3 +123,15 @@ InitTestScene*.unity*
 # Skeleton enemy model (Unity Asset Store)
 /[Aa]ssets/[Dd]ungeonCharacters/
 /[Aa]ssets/[Dd]ungeonCharacters.meta
+# Low Poly Medieval Skeleton (Polytope Studio, Unity Asset Store)
+/[Aa]ssets/[Pp]olytope*/
+/[Aa]ssets/[Pp]olytope*.meta
+# Dark Dungeon Ambient Music (juanjo_sound) - background music
+/[Aa]ssets/Dark Dungeon Ambient Music*/
+/[Aa]ssets/Dark Dungeon Ambient Music*.meta
+# Knight On Duty - boss music
+/[Aa]ssets/[Mm]usic[Tt]emplate/
+/[Aa]ssets/[Mm]usic[Tt]emplate.meta
+# Free Fire VFX (Vefects, Unity Asset Store) - fire particles for torches, bonfires, boss
+/[Aa]ssets/[Vv]efects/
+/[Aa]ssets/[Vv]efects.meta
