@@ -279,6 +279,26 @@ public class PlayerAnimator : MonoBehaviour
         return true;
     }
 
+    /// <summary>从某个进度（0 = 开头，1 = 结尾）开始淡入一个动作。没有这个状态返回 false</summary>
+    public bool PlayActionAt(string state, float fade, float normalizedTime)
+    {
+        if (animator == null) return false;
+        int hash = Animator.StringToHash(state);
+        if (!animator.HasState(0, hash)) return false;
+        animator.CrossFade(hash, fade, 0, Mathf.Clamp01(normalizedTime));
+        return true;
+    }
+
+    /// <summary>把一个动作摆到某个进度（每帧调用，用来倒着播）。没有这个状态返回 false</summary>
+    public bool ScrubAction(string state, float normalizedTime)
+    {
+        if (animator == null) return false;
+        int hash = Animator.StringToHash(state);
+        if (!animator.HasState(0, hash)) return false;
+        animator.Play(hash, 0, Mathf.Clamp01(normalizedTime));
+        return true;
+    }
+
     /// <summary>
     /// 爬梯子的速度（米/秒）：正数 = 往上爬，负数 = 往下爬（动作倒着播），0 = 停在梯子上。
     /// 动画状态机里没有 ClimbSpeed 参数（还没重新运行 Setup Player Animation）时什么都不做。

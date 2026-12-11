@@ -374,11 +374,11 @@ public class PlayerController : MonoBehaviour
     }
 
     /// <summary>用盾挡住了攻击：被震退一小步，盾还举着</summary>
-    public void ApplyGuardHit(Vector3 knockback, float stunDuration)
+    public void ApplyGuardHit(Vector3 knockback, float stunDuration, bool heavy = false)
     {
         guardStunTimer = stunDuration;
         knockback.y = 0f;
-        knockbackDecay = 20f;
+        knockbackDecay = heavy ? 12f : 20f; // 重击：滑得更远
         knockbackVelocity = knockback;
     }
 

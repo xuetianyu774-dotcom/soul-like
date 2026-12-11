@@ -9,6 +9,7 @@ public enum Sfx
     BossRoar, Shockwave, Victory,
     BowDraw, BowRelease, ArrowHit,
     BoneClick, BoneClatter, BoneRoar, BoneGather,
+    BlockThump, SwingBig, HitPlayerHeavy, HeavyBoom,
 }
 
 /// <summary>敌人身体是什么做的：决定砍中时的声音和特效</summary>
@@ -50,6 +51,10 @@ public class GameFeel : MonoBehaviour
     [Header("打击感")]
     [Tooltip("镜头震动的强度。0 = 关掉震动，1 = 默认，2 = 很夸张")]
     [Range(0f, 2f)] public float shakeStrength = 1f;
+    [Tooltip("盾挡住的这一下多重（伤害 × 冲击力）算“轻”：小兵普通砍大概 15~25")]
+    public float blockLightWeight = 18f;
+    [Tooltip("多重算“最重”：Boss 跳劈大概 70。越接近这个值，挡住时的声音越低沉、震得越厉害；超过一半就会顿帧")]
+    public float blockHeavyWeight = 65f;
     [Tooltip("命中时的火花、骨屑、血")]
     public bool hitParticles = true;
     [Tooltip("砍中敌人时敌人的动作也停顿一下（和主角的停顿一起，砍中的手感更重）")]
@@ -89,6 +94,7 @@ public class GameFeel : MonoBehaviour
         { Sfx.BossRoar, "boss_roar" }, { Sfx.Shockwave, "shockwave" }, { Sfx.Victory, "victory" },
         { Sfx.BowDraw, "bow_draw" }, { Sfx.BowRelease, "bow_release" }, { Sfx.ArrowHit, "arrow_hit" },
         { Sfx.BoneClick, "bone_click" }, { Sfx.BoneClatter, "bone_clatter" }, { Sfx.BoneRoar, "bone_roar" }, { Sfx.BoneGather, "bone_gather" },
+        { Sfx.BlockThump, "block_thump" }, { Sfx.SwingBig, "swing_big" }, { Sfx.HitPlayerHeavy, "hit_player_heavy" }, { Sfx.HeavyBoom, "heavy_boom" },
     };
 
     readonly Dictionary<Sfx, AudioClip[]> clips = new Dictionary<Sfx, AudioClip[]>();
@@ -190,6 +196,7 @@ public class GameFeel : MonoBehaviour
 
     void Update()
     {
+        UpdateFlash(Time.unscaledDeltaTime);
         float master = masterVolume;
         ambientDuck = Mathf.MoveTowards(ambientDuck, ambientDuckTarget, Time.deltaTime * 0.5f);
         if (ambientSource != null) ambientSource.volume = ambientVolume * master * ambientDuck * GameSettings.AmbientVolume;
@@ -214,16 +221,22 @@ public class GameFeel : MonoBehaviour
     void LoadClips()
     {
         var all = Resources.LoadAll<AudioClip>("SFX");
+        // Resources/SFXPack：从第三方声音包里挑出来的声音（不上传 GitHub）。有同名前缀的就用它们，代替自己合成的
+        var pack = Resources.LoadAll<AudioClip>("SFXPack");
         foreach (var pair in Prefixes)
         {
-            var list = new List<AudioClip>();
-            foreach (var clip in all)
-            {
-                string name = clip.name.ToLowerInvariant();
-                if (MatchesPrefix(name, pair.Value)) list.Add(clip);
-            }
+            var list = Matching(pack, pair.Value);
+            if (list.Count == 0) list = Matching(all, pair.Value);
             clips[pair.Key] = list.ToArray();
         }
+    }
+
+    static List<AudioClip> Matching(AudioClip[] source, string prefix)
+    {
+        var list = new List<AudioClip>();
+        foreach (var clip in source)
+            if (MatchesPrefix(clip.name.ToLowerInvariant(), prefix)) list.Add(clip);
+        return list;
     }
 
     /// <summary>名字 = 前缀，或者 前缀_数字（hit_bone_2 算 hit_bone，但 hit_bone_heavy_1 不算）</summary>
@@ -310,6 +323,24 @@ public class GameFeel : MonoBehaviour
 
     // ===================== 镜头震动 =====================
 
+    /// <summary>重击后画面慢慢晃几下（头晕的感觉）。amount 0~1</summary>
+    public static void Sway(float amount)
+    {
+        var feel = Instance;
+        if (feel == null || feel.shakeStrength <= 0f) return;
+        if (feel.cameraRig == null) feel.cameraRig = FindAnyObjectByType<ThirdPersonCamera>();
+        if (feel.cameraRig != null) feel.cameraRig.AddSway(amount * feel.shakeStrength);
+    }
+
+    /// <summary>镜头顺着冲击的方向被顶开一下再弹回来。direction = 冲击往哪走，amount = 米</summary>
+    public static void Kick(Vector3 direction, float amount)
+    {
+        var feel = Instance;
+        if (feel == null || feel.shakeStrength <= 0f) return;
+        if (feel.cameraRig == null) feel.cameraRig = FindAnyObjectByType<ThirdPersonCamera>();
+        if (feel.cameraRig != null) feel.cameraRig.AddKick(direction, amount * feel.shakeStrength);
+    }
+
     /// <summary>震一下镜头。amount 0~1：0.3 = 轻，0.5 = 中，0.8 = 重</summary>
     public static void Shake(float amount)
     {
@@ -367,7 +398,8 @@ public class GameFeel : MonoBehaviour
     {
         var feel = Instance;
         if (feel == null) return;
-        Play(broke ? Sfx.GuardBreak : Sfx.Block, point, 1f, broke ? 1f : 1.1f);
+        Play(Sfx.Block, point, 0.8f, broke ? 0.8f : 1.1f);
+        if (broke) { Play(Sfx.GuardBreak, point, 0.85f); Play(Sfx.BlockThump, point, 0.7f); }
         feel.EmitSparks(point, direction, broke ? 28 : 14, broke ? 6f : 4.5f);
         Shake(broke ? 0.55f : 0.25f);
         if (feel.freezeEnemyOnHit && enemy != null)
@@ -443,24 +475,122 @@ public class GameFeel : MonoBehaviour
         }
     }
 
-    /// <summary>主角被打中。damage 越大震得越厉害</summary>
-    public static void PlayerHit(Vector3 point, Vector3 direction, float damage)
+    /// <summary>
+    /// 主角被打中。weight = 这一下有多重（伤害 × 冲击力，不填 = 按伤害算）。
+    /// 越重：砍中身体的声音越低，叠上骨头碎裂的“咔嚓”和很低的“轰”，震得越厉害，血越多，屏幕边缘闪红，
+    /// 特别重的（Boss 跳劈）整个画面顿一下。
+    /// </summary>
+    public static void PlayerHit(Vector3 point, Vector3 direction, float damage, float weight = -1f)
     {
         var feel = Instance;
         if (feel == null) return;
-        Play(Sfx.HitPlayer, point, 1f);
-        feel.EmitBlood(point, direction, Mathf.RoundToInt(Mathf.Lerp(6f, 16f, damage / 50f)));
-        Shake(Mathf.Lerp(0.4f, 0.8f, Mathf.Clamp01(damage / 50f)));
+        if (weight < 0f) weight = damage;
+        float heavy = Mathf.InverseLerp(feel.blockLightWeight, feel.blockHeavyWeight, weight); // 0 = 小兵轻砍，1 = Boss 重砸
+        Play(Sfx.HitPlayer, point, 0.8f, Mathf.Lerp(1.05f, 0.8f, heavy));
+        if (heavy > 0.25f) Play(Sfx.HitPlayerHeavy, point, Mathf.Lerp(0.45f, 0.75f, heavy), Mathf.Lerp(1f, 0.8f, heavy));
+        if (heavy > 0.1f) Play(Sfx.HeavyBoom, point, Mathf.Lerp(0.3f, 0.7f, heavy), Mathf.Lerp(1.1f, 0.85f, heavy));
+        feel.EmitBlood(point, direction, Mathf.RoundToInt(Mathf.Lerp(6f, 24f, heavy)));
+        Shake(Mathf.Lerp(0.4f, 1f, heavy));
+        if (heavy > 0.4f) ImpactFreeze(Mathf.Lerp(0.05f, 0.13f, (heavy - 0.4f) / 0.6f));
+        feel.Flash(new Color(0.55f, 0f, 0f), Mathf.Lerp(0.25f, 0.6f, heavy), Mathf.Lerp(0.3f, 0.6f, heavy));
+        Kick(direction, Mathf.Lerp(0.06f, 0.3f, heavy));       // 镜头顺着这一刀的方向被顶开
+        if (heavy > 0.2f) Sway(Mathf.Lerp(0.3f, 0.9f, heavy)); // 重击：画面晃几下
     }
 
-    /// <summary>用盾挡住了。guardBroken = 体力不够被打破防</summary>
-    public static void PlayerBlocked(Vector3 point, Vector3 direction, bool guardBroken)
+    // ===================== 屏幕边缘闪一下（被重击时闪红） =====================
+
+    UnityEngine.UI.RawImage flashImage;
+    float flashAlpha, flashFade;
+
+    /// <summary>屏幕四周闪一下颜色，duration 秒内淡掉（真实时间，顿帧时也会淡）</summary>
+    public void Flash(Color color, float strength, float duration)
+    {
+        if (flashImage == null) CreateFlash();
+        color.a = 1f;
+        flashImage.color = color;
+        flashAlpha = Mathf.Max(flashAlpha, Mathf.Clamp01(strength));
+        flashFade = flashAlpha / Mathf.Max(0.05f, duration);
+        UpdateFlash(0f);
+    }
+
+    void CreateFlash()
+    {
+        var go = new GameObject("HitFlash");
+        go.transform.SetParent(transform, false);
+        var canvas = go.AddComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvas.sortingOrder = 40; // 在血条、HUD 上面，在暂停菜单、标题下面
+        flashImage = new GameObject("Vignette").AddComponent<UnityEngine.UI.RawImage>();
+        flashImage.transform.SetParent(go.transform, false);
+        flashImage.raycastTarget = false;
+        var rt = flashImage.rectTransform;
+        rt.anchorMin = Vector2.zero; rt.anchorMax = Vector2.one; rt.offsetMin = rt.offsetMax = Vector2.zero;
+        // 中间透明、四周渐渐变实的圆形渐变
+        const int size = 128;
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
+        var pixels = new Color32[size * size];
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                float dx = (x + 0.5f) / size * 2f - 1f, dy = (y + 0.5f) / size * 2f - 1f;
+                float d = Mathf.Sqrt(dx * dx + dy * dy) / 1.41421f;
+                float a = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.35f, 1f, d));
+                pixels[y * size + x] = new Color32(255, 255, 255, (byte)(a * 255));
+            }
+        tex.SetPixels32(pixels);
+        tex.Apply();
+        flashImage.texture = tex;
+        flashImage.enabled = false;
+    }
+
+    void UpdateFlash(float dt)
+    {
+        if (flashImage == null) return;
+        flashAlpha = Mathf.Max(0f, flashAlpha - flashFade * dt);
+        var c = flashImage.color;
+        c.a = flashAlpha;
+        flashImage.color = c;
+        flashImage.enabled = flashAlpha > 0.001f;
+    }
+
+    /// <summary>
+    /// 用盾挡住了。guardBroken = 体力不够被打破防。
+    /// weight = 这一下有多重（伤害 × 冲击力）：越重，“铛”越低沉，底下垫的“咚”越响，震得越厉害，火花越多，
+    /// 特别重的（Boss 跳劈）整个画面还会顿一下。
+    /// </summary>
+    public static void PlayerBlocked(Vector3 point, Vector3 direction, bool guardBroken, float weight = 20f)
     {
         var feel = Instance;
         if (feel == null) return;
-        Play(guardBroken ? Sfx.GuardBreak : Sfx.Block, point, 1f);
-        feel.EmitSparks(point, direction, guardBroken ? 28 : 16, guardBroken ? 6f : 5f);
-        Shake(guardBroken ? 0.6f : 0.3f);
+        float heavy = Mathf.InverseLerp(feel.blockLightWeight, feel.blockHeavyWeight, weight); // 0 = 小兵轻砍，1 = Boss 重砸
+        if (guardBroken) heavy = Mathf.Max(heavy, 0.6f);
+        // 几层叠在一起容易爆音，所以每层都留一点余量
+        Play(Sfx.Block, point, 0.8f, Mathf.Lerp(1.05f, 0.72f, heavy));
+        if (guardBroken) Play(Sfx.GuardBreak, point, 0.85f);
+        if (heavy > 0.15f) Play(Sfx.BlockThump, point, Mathf.Lerp(0.4f, 0.85f, heavy), Mathf.Lerp(1.1f, 0.85f, heavy));
+        feel.EmitSparks(point, direction, Mathf.RoundToInt(Mathf.Lerp(16f, 36f, heavy)) + (guardBroken ? 10 : 0), Mathf.Lerp(5f, 7.5f, heavy));
+        Shake(Mathf.Max(guardBroken ? 0.6f : 0f, Mathf.Lerp(0.3f, 0.8f, heavy)));
+        if (heavy > 0.4f) ImpactFreeze(Mathf.Lerp(0.05f, 0.12f, (heavy - 0.4f) / 0.6f));
+        if (heavy > 0.3f || guardBroken) feel.Flash(new Color(1f, 0.6f, 0.25f), Mathf.Lerp(0.12f, 0.35f, heavy), 0.35f); // 火星迸出来的橙色闪光
+        Kick(-direction, Mathf.Lerp(0.04f, 0.22f, heavy));                    // 连人带盾被往后顶
+        if (heavy > 0.3f || guardBroken) Sway(Mathf.Lerp(0.25f, 0.7f, heavy)); // 重击挡住：画面晃几下
+    }
+
+    /// <summary>重击的“顿帧”：整个画面停住一瞬间（秒，真实时间）。暂停菜单打开了就不管</summary>
+    public static void ImpactFreeze(float duration)
+    {
+        var feel = Instance;
+        if (feel == null || duration <= 0f || Time.timeScale < 0.99f) return;
+        feel.StartCoroutine(feel.FreezeRoutine(duration));
+    }
+
+    const float FreezeTimeScale = 0.03f;
+
+    System.Collections.IEnumerator FreezeRoutine(float duration)
+    {
+        Time.timeScale = FreezeTimeScale;
+        yield return new WaitForSecondsRealtime(duration);
+        if (Mathf.Approximately(Time.timeScale, FreezeTimeScale)) Time.timeScale = 1f; // 中途打开了暂停菜单就别改回来
     }
 
     // ===================== 粒子 =====================

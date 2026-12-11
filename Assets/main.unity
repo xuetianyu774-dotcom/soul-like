@@ -6956,6 +6956,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::EnemyBerserker
   roarPattern: Roar
+  roarSound: 32
   roarRange: 7
   firstRoarDelay: 0.6
   rageCooldown: 10
@@ -19233,7 +19234,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 4bf7935b1949fa142ae7114ab0b58279, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PlayerStats
-  maxHealth: 10000
+  maxHealth: 100
   maxStamina: 100
   staminaRegenRate: 35
   staminaRegenDelay: 0.8
@@ -46500,6 +46501,8 @@ MonoBehaviour:
   shockwaveSpeed: 14
   assembleIntro: 1
   introRoarTime: 1.8
+  roarVoice: 0
+  roarSound: 24
   warCryPattern: War Cry
   musicPhase1: {fileID: 8300000, guid: fcb75238577858741a1ce38f63e577ac, type: 3}
   musicPhase2Layer: {fileID: 0}

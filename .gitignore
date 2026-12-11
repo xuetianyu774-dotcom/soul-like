@@ -135,3 +135,12 @@ InitTestScene*.unity*
 # Free Fire VFX (Vefects, Unity Asset Store) - fire particles for torches, bonfires, boss
 /[Aa]ssets/[Vv]efects/
 /[Aa]ssets/[Vv]efects.meta
+# Ancient Weapons Pack demo (SF Audio Guild, Unity Asset Store) - shield block / metal hit sounds
+/[Aa]ssets/Demo Ancient Weapons Pack/
+/[Aa]ssets/Demo Ancient Weapons Pack.meta
+# Copies of third-party sounds that GameFeel uses (overrides Resources/SFX when present)
+/[Aa]ssets/[Rr]esources/SFXPack/
+/[Aa]ssets/[Rr]esources/SFXPack.meta
+# SwordSoundPack - sword swing sounds (third-party, source to be confirmed)
+/[Aa]ssets/SwordSoundPack/
+/[Aa]ssets/SwordSoundPack.meta

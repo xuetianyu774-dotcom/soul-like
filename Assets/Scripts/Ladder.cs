@@ -156,6 +156,7 @@ public class Ladder : MonoBehaviour
         }
 
         if (state == State.Climbing) UpdateClimbing();
+        else if (state == State.Entering && descendFromTop) UpdateDescendFromTop();
         else if (state == State.Leaving && followClip) UpdateClimbOver();
         else UpdatePath();
     }
@@ -244,6 +245,7 @@ public class Ladder : MonoBehaviour
         if (hud != null) hud.ShowPrompt(atBottom ? "[E] Climb ladder" : "[E] Climb down");
         if (!InteractPressed()) return;
 
+        Quaternion facingBefore = player.transform.rotation; // Grab 会直接转向墙，从上面下时要从原来的朝向慢慢转过去
         Grab();
         path.Clear();
         pathSpeed = mountSpeed;
@@ -251,15 +253,26 @@ public class Ladder : MonoBehaviour
         {
             climbY = 0.05f;
             path.Enqueue(ClimbPoint(climbY));
-            SetClimbAnimation(mountSpeed);
+            SetClimbAnimation(climbSpeed); // 手脚按正常爬的速度动（按移动速度算会快 4 倍，像蟑螂一样）
         }
         else
         {
-            // 从上面下：先退到平台边外面，再往下降到梯子上
             climbY = Mathf.Max(0.05f, height - OverDepth);
+            if (playerAnimator != null && playerAnimator.HasClimbTopMotion && playerAnimator.PlayActionAt("ClimbToTop", 0.25f, 0.999f))
+            {
+                // 有翻上平台的动作：先转身、走到平台边上，再把“翻上来”的动作倒着播，照着动作一步步退下梯子
+                descendFromTop = true;
+                descendTime = 0f;
+                descendTurnFrom = facingBefore;
+                descendStart = player.transform.position;
+                state = State.Entering;
+                player.transform.rotation = descendTurnFrom; // Grab 已经转过去了，先转回来，慢慢转
+                return;
+            }
+            // 没有那个动作：先退到平台边外面，再往下降到梯子上
             path.Enqueue(ClimbPoint(height + 0.05f));
             path.Enqueue(ClimbPoint(climbY));
-            SetClimbAnimation(-mountSpeed);
+            SetClimbAnimation(-climbSpeed);
         }
         state = State.Entering;
     }
@@ -291,7 +304,7 @@ public class Ladder : MonoBehaviour
             // 抓水管的声音（滑下去时轻一点、快一点）
             GameFeel.Play(Sfx.Ladder, player.transform.position + Vector3.up * 1.2f, slide ? 0.25f : 0.45f, slide ? 1.15f : Random.Range(0.94f, 1.06f));
         }
-        SetClimbAnimation(input * speed);
+        SetClimbAnimation(slide ? 0f : input * speed); // 滑下去时手脚不动（抓着梯子滑），不然会按 5 米/秒 疯狂倒着爬
 
         if (hud != null) hud.ShowPrompt("[W/S] Climb    [Space] Slide down    [E] Let go");
 
@@ -358,6 +371,50 @@ public class Ladder : MonoBehaviour
         if (t >= 1f) Release();
     }
 
+    // ===================== 从平台上下梯子（翻上来的动作倒着播） =====================
+
+    bool descendFromTop;
+    float descendTime;
+    Quaternion descendTurnFrom;
+    Vector3 descendStart;
+    const float DescendTurnTime = 0.3f;
+
+    void UpdateDescendFromTop()
+    {
+        descendTime += Time.deltaTime;
+        float forwardDistance = standOffset + topExitDistance;
+        Vector3 onLadder = ClimbPoint(climbY);                                 // 倒着播完后在梯子上的位置
+        float up = TopY + 0.05f - onLadder.y;
+        Vector3 onTop = onLadder + Vector3.up * up + Forward * forwardDistance; // 倒着播开始时站在平台上的位置
+
+        // 1) 转身（背对平台边），同时走到正好的位置
+        if (descendTime < DescendTurnTime)
+        {
+            float a = Mathf.SmoothStep(0f, 1f, descendTime / DescendTurnTime);
+            player.transform.rotation = Quaternion.Slerp(descendTurnFrom, Quaternion.LookRotation(Forward), a);
+            SetPosition(Vector3.Lerp(descendStart, onTop, a));
+            return; // 动作这时正从站着淡入“翻上来”的最后一帧（也是站着），不用管
+        }
+
+        // 2) “翻上平台”倒着播：动作和位置都从结尾往开头走
+        float duration = playerAnimator.climbTopDuration * 0.85f; // 下去比上来稍快一点
+        float t = 1f - Mathf.Clamp01((descendTime - DescendTurnTime) / Mathf.Max(0.2f, duration));
+        player.transform.rotation = Quaternion.LookRotation(Forward);
+        playerAnimator.ScrubAction("ClimbToTop", t);
+        SetPosition(onLadder
+            + Vector3.up * (up * playerAnimator.climbTopUp.Evaluate(t))
+            + Forward * (forwardDistance * playerAnimator.climbTopForward.Evaluate(t)));
+        if (t > 0f) return;
+
+        // 到梯子上了：开始正常爬
+        descendFromTop = false;
+        state = State.Climbing;
+        stateFrame = Time.frameCount;
+        GameFeel.Play(Sfx.Ladder, player.transform.position + Vector3.up * 1.2f, 0.45f, 0.95f);
+        playerAnimator.PlayAction("ClimbLadder", 0.15f);
+        SetClimbAnimation(0f);
+    }
+
     // ===================== 上下梯子、翻上平台时的自动移动 =====================
 
     void UpdatePath()
@@ -398,6 +455,7 @@ public class Ladder : MonoBehaviour
     {
         state = State.None;
         followClip = false;
+        descendFromTop = false;
         path.Clear();
         if (Active == this) Active = null;
         SetClimbAnimation(0f);

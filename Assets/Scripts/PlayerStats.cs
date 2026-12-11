@@ -94,12 +94,16 @@ public class PlayerStats : MonoBehaviour
 
         // 举着盾、而且攻击是从正面来的：用体力挡
         bool blocked = false, guardBroken = false;
+        float heaviness = 0f;
         if (block != null && block.CanBlockFrom(knockback))
         {
             blocked = true;
-            float staminaCost = amount * block.staminaPerDamage;
+            // 越重的攻击扣得越多（Boss 跳劈是普通算法的 1.6 倍），体力也更久才开始恢复
+            heaviness = block.Heaviness(weight);
+            float staminaCost = amount * block.staminaPerDamage * Mathf.Lerp(1f, block.heavyStaminaMultiplier, heaviness);
             guardBroken = guardBreak || staminaCost > Stamina; // 体力不够扣，或者被踢 → 破防
             UseStamina(staminaCost);
+            regenBlockedUntil = Mathf.Max(regenBlockedUntil, Time.time + Mathf.Lerp(staminaRegenDelay, Mathf.Max(staminaRegenDelay, block.heavyStaminaRegenDelay), heaviness));
             amount *= 1f - block.damageReduction;
             block.OnBlocked(guardBroken);
         }
@@ -109,8 +113,8 @@ public class PlayerStats : MonoBehaviour
         // 打击感：被打中 / 盾挡住的声音、火花、血、震动（打中的位置在胸口靠攻击来的一侧）
         Vector3 from = knockback.sqrMagnitude > 0.0001f ? -knockback.normalized : transform.forward;
         Vector3 point = transform.position + Vector3.up * 1.3f + from * 0.3f;
-        if (blocked) GameFeel.PlayerBlocked(point, from + Vector3.up * 0.3f, guardBroken);
-        else GameFeel.PlayerHit(point, -from + Vector3.up * 0.3f, amount);
+        if (blocked) GameFeel.PlayerBlocked(point, from + Vector3.up * 0.3f, guardBroken, weight);
+        else GameFeel.PlayerHit(point, -from + Vector3.up * 0.3f, amount, weight);
 
         if (IsDead)
         {
@@ -127,7 +131,8 @@ public class PlayerStats : MonoBehaviour
             else if (guardBroken)
                 controller.ApplyHit(knockback, block.guardBreakStunDuration); // 破防：踉跄很久
             else
-                controller.ApplyGuardHit(knockback * block.guardKnockbackScale, block.guardStunDuration);
+                controller.ApplyGuardHit(knockback * Mathf.Lerp(block.guardKnockbackScale, block.heavyGuardKnockbackScale, heaviness),
+                    Mathf.Lerp(block.guardStunDuration, block.heavyGuardStunDuration, heaviness), heaviness > 0.5f); // 重击：被推得更远、震得更久
         }
         return true;
     }

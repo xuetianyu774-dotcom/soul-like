@@ -586,7 +586,10 @@ public class EnemyAI : MonoBehaviour
                     ActiveStarted?.Invoke(hit);
                     // 出刀的风声：大块头的声音更低沉（射箭的声音由 EnemyArcher 放）
                     float scale = transform.lossyScale.y;
-                    if (!hit.projectile && hit.damage > 0f) GameFeel.Swing(transform.position + Vector3.up * scale, scale > 1.2f || hit.damage >= 40f, 1f / Mathf.Max(0.7f, scale));
+                    bool bigSwing = scale > 1.2f || hit.damage >= 40f;
+                    if (!hit.projectile && hit.damage > 0f) GameFeel.Swing(transform.position + Vector3.up * scale, bigSwing, 1f / Mathf.Max(0.7f, scale));
+                    // 大块头 / Boss 的重招：再叠一层压低了的刀刃破风声（“嗡——”的一下，听得出刀很重）
+                    if (!hit.projectile && bigSwing) GameFeel.Play(Sfx.SwingBig, transform.position + Vector3.up * scale, 0.85f, Mathf.Clamp(0.85f / scale, 0.6f, 0.85f));
                 }
                 break;
 

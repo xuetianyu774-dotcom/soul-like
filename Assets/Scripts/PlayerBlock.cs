@@ -34,6 +34,23 @@ public class PlayerBlock : MonoBehaviour
     [Tooltip("被破防（被踢、盾击，或者体力不够挡）时摔倒在地，躺一会儿再爬起来。倒地时按翻滚可以滚开")]
     public bool knockdownOnGuardBreak = true;
 
+    [Header("重击（大块头、Boss 的重招）")]
+    [Tooltip("多重算普通攻击（伤害 × 冲击力）：小兵普通砍大概 15~25。到这个值以下按普通算")]
+    public float lightAttackWeight = 18f;
+    [Tooltip("多重算最重的攻击：Boss 跳劈大概 70。越接近这个值，下面几项越接近“最重”的数值")]
+    public float heavyAttackWeight = 65f;
+    [Tooltip("最重的攻击挡住时，扣的体力是普通算法的几倍（1.6 = Boss 跳劈满体力挡也只剩一点）")]
+    public float heavyStaminaMultiplier = 1.6f;
+    [Tooltip("最重的攻击挡住时被推开的力度（正常击退的几倍）")]
+    public float heavyGuardKnockbackScale = 1.1f;
+    [Tooltip("最重的攻击挡住时被震住多久（秒）")]
+    public float heavyGuardStunDuration = 0.6f;
+    [Tooltip("挡住重击后多久体力才开始恢复（秒，普通的按体力本身的设置）")]
+    public float heavyStaminaRegenDelay = 1.2f;
+
+    /// <summary>这一下有多重：0 = 普通攻击，1 = 最重的（Boss 跳劈）</summary>
+    public float Heaviness(float weight) => Mathf.InverseLerp(lightAttackWeight, heavyAttackWeight, weight);
+
     /// <summary>现在盾是不是举着的</summary>
     public bool IsBlocking { get; private set; }
     /// <summary>用盾挡住攻击的次数（动画脚本用它播放挡格动作）</summary>

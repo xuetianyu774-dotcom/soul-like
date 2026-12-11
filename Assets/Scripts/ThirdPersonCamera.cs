@@ -62,6 +62,14 @@ public class ThirdPersonCamera : MonoBehaviour
     public float shakeDecay = 2.2f;
     [Tooltip("震动的频率（越大抖得越快）")]
     public float shakeFrequency = 28f;
+    [Tooltip("重击后的“晃”：画面慢慢摇晃、歪一下（和上面的快速抖动叠在一起）。最多歪多少度")]
+    public float swayMaxAngle = 2.2f;
+    [Tooltip("晃的频率（每秒几下，慢一点才像被砸得头晕）")]
+    public float swayFrequency = 3.5f;
+    [Tooltip("晃多快停下（每秒减少多少）")]
+    public float swayDecay = 1.1f;
+    [Tooltip("被打中那一下镜头被顶开的距离倍数（会弹回来）")]
+    public float kickStrength = 1f;
 
     float trauma; // 0~1，被打得越重越大，慢慢减少
 
@@ -106,6 +114,25 @@ public class ThirdPersonCamera : MonoBehaviour
     public void AddShake(float amount)
     {
         trauma = Mathf.Clamp01(trauma + amount);
+    }
+
+    float sway, swayPhase, swaySide = 1f;
+    Vector3 kickOffset, kickVelocity;
+
+    /// <summary>慢慢地晃几下（重击后头晕的感觉）。amount 0~1</summary>
+    public void AddSway(float amount)
+    {
+        if (amount <= 0f) return;
+        if (sway < 0.05f) { swayPhase = 0f; swaySide = Random.value < 0.5f ? -1f : 1f; }
+        sway = Mathf.Clamp01(sway + amount);
+    }
+
+    /// <summary>镜头被顶开一下再弹回来。direction = 冲击往哪个方向走（世界坐标），amount = 米</summary>
+    public void AddKick(Vector3 direction, float amount)
+    {
+        direction.y = 0f;
+        if (direction.sqrMagnitude < 0.0001f || amount <= 0f) return;
+        kickVelocity += direction.normalized * amount * kickStrength * 14f + Vector3.down * amount * kickStrength * 4f;
     }
 
     float yaw;
@@ -172,7 +199,10 @@ public class ThirdPersonCamera : MonoBehaviour
         else if (locked)
             AimAtLockedTarget(head);
         else
+        {
             ApplyLookInput();
+            SwingBehindOnLadder();
+        }
 
         Quaternion rotation = Quaternion.Euler(pitch, yaw, 0f);
         Vector3 back = rotation * Vector3.back;
@@ -206,6 +236,7 @@ public class ThirdPersonCamera : MonoBehaviour
     /// <summary>震动：用柔和的噪声晃一下位置和角度，力度 = trauma 的平方（轻的几乎看不出，重的很明显）</summary>
     void ApplyShake()
     {
+        ApplySwayAndKick();
         if (trauma <= 0f) return;
         float shake = trauma * trauma;
         float t = Time.time * shakeFrequency;
@@ -214,6 +245,26 @@ public class ThirdPersonCamera : MonoBehaviour
         transform.rotation *= Quaternion.Euler(Noise(20f) * shakeMaxAngle * shake, Noise(30f) * shakeMaxAngle * shake,
             Noise(40f) * shakeMaxAngle * shake);
         trauma = Mathf.Max(0f, trauma - shakeDecay * Time.deltaTime);
+    }
+
+    /// <summary>慢慢的摇晃（左右歪 + 轻微点头）和被顶开再弹回来（弹簧）</summary>
+    void ApplySwayAndKick()
+    {
+        // 弹簧：被顶开后很快拉回原位，稍微过头一点再回来。用真实时间：顿帧时画面停住，镜头照样被顶开（更有冲击感）
+        float kdt = Mathf.Min(Time.unscaledDeltaTime, 0.05f);
+        kickVelocity += (-kickOffset * 160f - kickVelocity * 15f) * kdt;
+        kickOffset += kickVelocity * kdt;
+        float dt = Time.deltaTime;
+        if (kickOffset.sqrMagnitude > 0.000001f || kickVelocity.sqrMagnitude > 0.0001f)
+            transform.position += kickOffset;
+
+        if (sway <= 0f) return;
+        swayPhase += dt * swayFrequency * Mathf.PI * 2f;
+        float amount = sway * sway;
+        float roll = Mathf.Sin(swayPhase) * swaySide * swayMaxAngle * amount;
+        float nod = Mathf.Sin(swayPhase * 0.5f + 1.3f) * swayMaxAngle * 0.45f * amount;
+        transform.rotation *= Quaternion.Euler(nod, 0f, roll);
+        sway = Mathf.Max(0f, sway - swayDecay * dt);
     }
 
     void ApplyLookInput()
@@ -240,6 +291,25 @@ public class ThirdPersonCamera : MonoBehaviour
             yaw = Mathf.LerpAngle(yaw, target.eulerAngles.y, k);
             pitch = Mathf.LerpAngle(pitch, 15f, k);
         }
+    }
+
+    bool wasOnLadder;
+    float ladderSwingTimer;
+
+    /// <summary>
+    /// 刚上梯子时：相机转到角色身后（对着墙）。不然从平台上往下爬时，相机还留在平台那一边，
+    /// 被平台边缘挡住，一下子拉到角色脸前。转的时候照样可以用鼠标 / 右摇杆看。
+    /// </summary>
+    void SwingBehindOnLadder()
+    {
+        bool onLadder = Ladder.Active != null;
+        if (onLadder && !wasOnLadder) ladderSwingTimer = 1.2f;
+        wasOnLadder = onLadder;
+        if (!onLadder || ladderSwingTimer <= 0f) return;
+        ladderSwingTimer -= Time.deltaTime;
+        float k = 1f - Mathf.Exp(-5f * Time.deltaTime);
+        yaw = Mathf.LerpAngle(yaw, target.eulerAngles.y, k);
+        pitch = Mathf.LerpAngle(pitch, 12f, k);
     }
 
     /// <summary>背刺时相机慢慢转到角色正后方（角色背刺时面朝敌人后背，所以敌人也在画面中间）</summary>
