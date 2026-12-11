@@ -18,6 +18,10 @@ public class PlayerStats : MonoBehaviour
     public float staminaRegenRate = 35f;
     [Tooltip("用掉体力后，停顿多少秒才开始恢复")]
     public float staminaRegenDelay = 0.8f;
+    [Tooltip("被打倒的惩罚：倒在地上、和爬起来以后一段时间，体力恢复速度乘这个数（0.35 = 只有平时的 35%）")]
+    [Range(0f, 1f)] public float knockdownStaminaRegenMultiplier = 0.35f;
+    [Tooltip("爬起来（或滚开）以后，体力恢复还要慢多久（秒）")]
+    public float knockdownStaminaSlowTime = 4f;
 
     [Header("受击反应（只决定动作有多大，不影响伤害）")]
     [Tooltip("一下的分量（伤害 × 敌人的 Hit Impact）到这么多 → 重受击：踉跄着往后退，硬直更久")]
@@ -34,6 +38,9 @@ public class PlayerStats : MonoBehaviour
     public bool IsDead => Health <= 0f;
     /// <summary>类魂规则：只要体力大于 0 就能行动（哪怕不够这次的消耗）</summary>
     public bool HasStamina => Stamina > 0f;
+    /// <summary>被打倒的惩罚：现在体力恢复变慢（体力条会变暗）</summary>
+    public bool IsStaminaRegenSlowed => Time.time < regenSlowUntil;
+    float regenSlowUntil;
 
     /// <summary>攻击伤害倍率（升级力量会提高）</summary>
     public float DamageMultiplier { get; set; } = 1f;
@@ -64,10 +71,12 @@ public class PlayerStats : MonoBehaviour
     void Update()
     {
         if (IsDead) return;
+        if (controller != null && controller.IsKnockedDown) regenSlowUntil = Time.time + knockdownStaminaSlowTime; // 被打倒：体力恢复变慢
         if (Time.time >= regenBlockedUntil && Stamina < maxStamina)
         {
             float rate = staminaRegenRate;
             if (block != null && block.IsBlocking) rate *= block.staminaRegenMultiplier; // 举盾时恢复慢
+            if (IsStaminaRegenSlowed) rate *= knockdownStaminaRegenMultiplier;
             Stamina = Mathf.Min(maxStamina, Stamina + rate * Time.deltaTime);
         }
     }
@@ -90,7 +99,12 @@ public class PlayerStats : MonoBehaviour
         if (IsDead) return false;
         if (controller != null && controller.IsRolling) return false; // 无敌帧
         if (combat != null && combat.IsInvulnerable) return false;    // 背刺中无敌
-        if (controller != null && controller.IsKnockedDown) return false; // 被打倒在地上：无敌，不会被追着砍
+        if (controller != null && controller.IsKnockedDown)
+        {
+            // 刚摔下去那一下、快站起来的那一段无敌；躺在地上会被追着砍（不会再被打出新的硬直）
+            if (!controller.IsDownVulnerable) return false;
+            return TakeDownedDamage(amount, knockback, weight);
+        }
 
         // 举着盾、而且攻击是从正面来的：用体力挡
         bool blocked = false, guardBroken = false;
@@ -122,11 +136,12 @@ public class PlayerStats : MonoBehaviour
         }
         else if (controller != null)
         {
-            if (!blocked && knockdownHitDamage > 0f && weight >= knockdownHitDamage)
+            bool canFall = controller.CanBeKnockedDown; // 刚爬起来的一小段时间不会再被打倒
+            if (!blocked && knockdownHitDamage > 0f && weight >= knockdownHitDamage && canFall)
                 controller.ApplyKnockdown(knockback); // 特别重的一下（Boss 砸地）：直接被打倒在地
             else if (!blocked)
                 controller.ApplyHit(knockback, -1f, weight >= heavyHitDamage); // 被打中会踉跄一下，重击踉跄着后退
-            else if (guardBroken && block.knockdownOnGuardBreak)
+            else if (guardBroken && block.knockdownOnGuardBreak && canFall)
                 controller.ApplyKnockdown(knockback); // 破防：被打得摔倒在地
             else if (guardBroken)
                 controller.ApplyHit(knockback, block.guardBreakStunDuration); // 破防：踉跄很久
@@ -136,6 +151,21 @@ public class PlayerStats : MonoBehaviour
         }
         return true;
     }
+
+    /// <summary>倒在地上被砍：照样掉血、有打击感，但不会被打出新的硬直（还是躺着）</summary>
+    bool TakeDownedDamage(float amount, Vector3 knockback, float weight)
+    {
+        Health = Mathf.Max(0f, Health - amount);
+        Vector3 from = knockback.sqrMagnitude > 0.0001f ? -knockback.normalized : transform.forward;
+        Vector3 point = transform.position + Vector3.up * 0.4f + from * 0.2f;
+        GameFeel.PlayerHit(point, Vector3.up * 0.6f - from * 0.3f, amount, weight);
+        DownedHitCount++;
+        if (IsDead) Die();
+        return true;
+    }
+
+    /// <summary>倒在地上被砍中的次数（动画脚本用来让身体抖一下）</summary>
+    public int DownedHitCount { get; private set; }
 
     /// <summary>不管无敌帧、盾牌，直接扣血（摔落伤害用）</summary>
     public void TakeTrueDamage(float amount)

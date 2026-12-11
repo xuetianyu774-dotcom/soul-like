@@ -10,6 +10,7 @@ public enum Sfx
     BowDraw, BowRelease, ArrowHit,
     BoneClick, BoneClatter, BoneRoar, BoneGather,
     BlockThump, SwingBig, HitPlayerHeavy, HeavyBoom,
+    MenuOpen, MenuStart, UiConfirm, UiSelect, Drink, ItemPickup,
 }
 
 /// <summary>敌人身体是什么做的：决定砍中时的声音和特效</summary>
@@ -95,6 +96,8 @@ public class GameFeel : MonoBehaviour
         { Sfx.BowDraw, "bow_draw" }, { Sfx.BowRelease, "bow_release" }, { Sfx.ArrowHit, "arrow_hit" },
         { Sfx.BoneClick, "bone_click" }, { Sfx.BoneClatter, "bone_clatter" }, { Sfx.BoneRoar, "bone_roar" }, { Sfx.BoneGather, "bone_gather" },
         { Sfx.BlockThump, "block_thump" }, { Sfx.SwingBig, "swing_big" }, { Sfx.HitPlayerHeavy, "hit_player_heavy" }, { Sfx.HeavyBoom, "heavy_boom" },
+        { Sfx.MenuOpen, "menu_open" }, { Sfx.MenuStart, "menu_start" }, { Sfx.UiConfirm, "ui_confirm" }, { Sfx.UiSelect, "ui_select" },
+        { Sfx.Drink, "drink" }, { Sfx.ItemPickup, "item_pickup" },
     };
 
     readonly Dictionary<Sfx, AudioClip[]> clips = new Dictionary<Sfx, AudioClip[]>();
@@ -380,6 +383,50 @@ public class GameFeel : MonoBehaviour
         {
             var animator = enemy.GetComponent<EnemyAnimator>();
             if (animator != null) animator.Freeze(hitstop);
+        }
+    }
+
+    /// <summary>处决时一脚踹在挂在剑上的敌人身上：比普通踢腿更重的“嘭”，再叠一层身体被踹中的闷响</summary>
+    public static void CriticalKick(EnemyHealth enemy, Vector3 point, Vector3 direction, float hitstop)
+    {
+        var feel = Instance;
+        if (feel == null) return;
+        HitMaterial material = enemy != null ? enemy.hitMaterial : HitMaterial.Bone;
+        Play(Sfx.Kick, point, 1f, 0.85f);                                          // 靴子踹上去
+        Play(material == HitMaterial.Bone ? Sfx.HitBoneHeavy : Sfx.HitFleshHeavy, point, 0.7f, 0.75f); // 身体被踹中的闷响
+        feel.EmitDust(point, direction, 10, 0.7f, material);
+        if (material == HitMaterial.Bone) feel.EmitBoneChips(point, direction, 5, 2.5f);
+        Shake(0.45f);
+        if (feel.freezeEnemyOnHit && enemy != null)
+        {
+            var animator = enemy.GetComponent<EnemyAnimator>();
+            if (animator != null) animator.Freeze(hitstop);
+        }
+    }
+
+    /// <summary>处决时一脚把敌人从剑上踢开：剑拔出来的那一下再喷一点血 / 骨渣（声音由踢中的声音负责）</summary>
+    public static void SwordPulledOut(EnemyHealth enemy, Vector3 point, Vector3 direction)
+    {
+        var feel = Instance;
+        if (feel == null) return;
+        HitMaterial material = enemy != null ? enemy.hitMaterial : HitMaterial.Bone;
+        feel.MaterialHit(material, point, direction, true, false);
+        if (material == HitMaterial.Bone) feel.EmitBoneChips(point, direction, 6, 2.5f);
+        Shake(0.5f);
+    }
+
+    /// <summary>处决时剑从身体另一边穿出来：那一边往外喷血 / 骨渣。first = 刚捅穿的那一下（多），否则是挂在剑上时再顶一下（少）</summary>
+    public static void ImpaleThrough(EnemyHealth enemy, Vector3 point, Vector3 direction, bool first)
+    {
+        var feel = Instance;
+        if (feel == null) return;
+        HitMaterial material = enemy != null ? enemy.hitMaterial : HitMaterial.Bone;
+        feel.MaterialHit(material, point, direction, first, !first && material != HitMaterial.Bone);
+        if (material == HitMaterial.Bone) feel.EmitBoneChips(point, direction, first ? 12 : 5, first ? 4f : 2f);
+        if (!first)
+        {
+            if (material == HitMaterial.Bone) Play(Sfx.HitBone, point, 0.55f, 0.8f); // 剑在骨头里一顶：闷闷的“咔”
+            Shake(0.25f);
         }
     }
 

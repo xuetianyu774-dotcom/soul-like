@@ -166,6 +166,29 @@ public class EnemyAI : MonoBehaviour
     [Tooltip("玩家离多近喝药会被惩罚（米）")]
     public float healPunishRange = 10f;
 
+    [Header("主角被打倒在地上时")]
+    [Tooltip("主角倒在地上：不等出招冷却，跑过去追打（弓箭手不会跑过去）。\n" +
+             "这一套连招把主角打倒、打飞出去了：后面几刀不砍空气，马上收刀追过去（Boss 除外）。\n" +
+             "主角爬起来那一下还没打到：就贴在旁边等，一站起来马上出招")]
+    public bool punishDowned = true;
+    [Tooltip("打倒主角后收刀用多久（占这一刀收招时间的比例），然后马上追过去")]
+    [Range(0f, 1f)] public float downedRecoveryShare = 0.4f;
+    [Tooltip("会处决躺在地上的主角：走到身边，把剑举过头顶停一下，再狠狠劈下去。\n" +
+             "弓箭手、Boss 不会。同一时间只有一个敌人处决。主角在剑劈下来之前按翻滚可以滚开")]
+    public bool executeDowned = true;
+    [Tooltip("处决的伤害（还会乘上 Damage Multiplier）")]
+    public float executeDamage = 40f;
+    [Tooltip("处决时站在躺着的主角身体侧边多远（米，大块头自动乘体型）")]
+    public float executeRange = 0.9f;
+    [Tooltip("处决用哪个动作（动画状态名）。Heavy = 双手举过头顶往下劈")]
+    public string executeAnim = "Heavy";
+    [Tooltip("剑举到最高处停多久再劈下去（秒）：给主角翻滚躲开的机会")]
+    public float executeHold = 0.35f;
+    [Tooltip("处决动作里剑举到最高处是第几秒（在这里停住）。Heavy 动作是 0.48 秒")]
+    public float executeRaiseTime = 0.48f;
+    [Tooltip("处决动作里剑劈到最低是第几秒（这时才算砍中）。Heavy 动作是 0.8 秒")]
+    public float executeStrikeTime = 0.8f;
+
     [Header("举盾（盾兵用，由 EnemyShield 控制什么时候举）")]
     [Tooltip("盾能挡住正前方多大角度内的攻击（度）")]
     public float guardAngle = 140f;
@@ -312,9 +335,17 @@ public class EnemyAI : MonoBehaviour
     PlayerController playerController;
     PlayerCombat playerCombat;
     PlayerBlock playerBlock;
+    Transform playerHips; // 主角躺在地上时身体在哪（处决对准这里，不是脚底）
     Vector3 homePosition;
     Quaternion homeRotation;
     float verticalVelocity;
+
+    // 处决倒地的主角
+    EnemyAttackPattern executePattern;
+    static EnemyAI executor; // 正在处决的那个敌人（同一时间只有一个）
+    // 被主角处决：剑插在身体里
+    float impaledAt;
+    Vector3 corpseSlide; // 被一脚踢死以后，尸体沿地面滑出去的速度
 
     // 攻击
     EnemyAttackPattern pattern;
@@ -327,6 +358,7 @@ public class EnemyAI : MonoBehaviour
     float holdTimer;
     float currentHold;           // 这一刀要在最高处停多久（招式表写的，或者随机变招）
     bool endsHere;               // 这一刀打完就收手（连招最后一刀，或者随机提前收手）
+    bool knockedPlayerDown;      // 这一套里已经把主角打倒了：后面的连招不打了，追过去
     bool dashing;                // 冲刺劈砍：正在跑过去（跑到够近了才开始抬手）
     float dashTravelled, dashTimer;
     bool followUpTried;
@@ -392,7 +424,7 @@ public class EnemyAI : MonoBehaviour
 
     void Update()
     {
-        if (!health.IsAlive) return;
+        if (!health.IsAlive) { UpdateCorpseSlide(); return; }
         if (player == null) FindPlayer();
         TrackPlayerVelocity();
 
@@ -475,10 +507,37 @@ public class EnemyAI : MonoBehaviour
             }
         }
 
+        // 主角被打倒在地上：跑过去追打（剑士还会处决）
+        bool playerDown = punishDowned && retreatDistance <= 0f && playerController != null && playerController.IsKnockedDown
+            && distance <= healPunishRange;
+        bool downed = playerDown && !playerController.IsGettingUp;
+        if (playerDown)
+        {
+            // 打不到的时候（刚摔下去还在倒、爬起来的最后一段）：先跑过去贴在旁边，等能打了再动手
+            attackCooldown = Mathf.Min(attackCooldown, 0f);
+            if (!playerController.IsDownVulnerable)
+                return distance > stopDistance ? toPlayer.normalized * RunSpeed : Vector3.zero;
+            if (downed && CanExecuteDowned())
+            {
+                // 先走到身体侧边（不是脚边），再面向身体劈下去
+                float size = Mathf.Max(1f, transform.lossyScale.y);
+                Vector3 toBody = FlatTo(DownedBodyPosition());
+                Vector3 toSpot = FlatTo(ExecuteSpot());
+                if (toSpot.magnitude > 0.3f * size && toBody.magnitude > executeRange * size * 1.15f)
+                {
+                    Face(toSpot, 20f, getUpTurnSpeed);
+                    return toSpot.normalized * (toSpot.magnitude > 2f ? RunSpeed : moveSpeed * 1.2f);
+                }
+                Face(toBody, 20f, getUpTurnSpeed);
+                if (Vector3.Angle(transform.forward, toBody) <= 25f) { StartExecute(); return Vector3.zero; }
+                return Vector3.zero;
+            }
+        }
+
         // 玩家在附近喝药：不等冷却马上出招；近战的还会跑过去打断（弓箭手站着射）
         bool punishing = punishHealing && distance <= healPunishRange && playerController != null && playerController.IsDrinking;
         if (punishing) attackCooldown = Mathf.Min(attackCooldown, 0f);
-        bool rush = punishing && retreatDistance <= 0f;
+        bool rush = (punishing || playerDown) && retreatDistance <= 0f;
 
         if (attackCooldown <= 0f && facingPlayer && TryPickPattern(distance, out EnemyAttackPattern next))
         {
@@ -547,6 +606,8 @@ public class EnemyAI : MonoBehaviour
         if (player == null) return;
         playerController = player.GetComponent<PlayerController>();
         playerBlock = player.GetComponent<PlayerBlock>();
+        var playerAnimator = player.GetComponentInChildren<Animator>();
+        playerHips = playerAnimator != null && playerAnimator.isHuman ? playerAnimator.GetBoneTransform(HumanBodyBones.Hips) : null;
         if (playerCombat != null) playerCombat.AttackStarted -= OnPlayerAttackStarted;
         playerCombat = player.GetComponent<PlayerCombat>();
         if (playerCombat != null) playerCombat.AttackStarted += OnPlayerAttackStarted;
@@ -562,12 +623,13 @@ public class EnemyAI : MonoBehaviour
 
         // 延迟攻击：刀举到最高处（抬手 85%）先停住一会儿，再砍下来
         IsHoldingWindup = false;
-        if (phase == AttackPhase.Windup && currentHold > 0f && holdTimer < currentHold && phaseTimer >= hit.windup * 0.85f)
+        float holdPoint = IsExecuting ? Mathf.Min(executeRaiseTime, hit.windup) : hit.windup * 0.85f; // 处决：停在剑举到最高的那一刻
+        if (phase == AttackPhase.Windup && currentHold > 0f && holdTimer < currentHold && phaseTimer >= holdPoint)
         {
             holdTimer += Time.deltaTime;
-            phaseTimer = hit.windup * 0.85f;
+            phaseTimer = holdPoint;
             IsHoldingWindup = true;
-            if (PlayerAlive()) Face(FlatTo(player.transform.position), windupTurnSpeed); // 停住时还会慢慢对准玩家
+            if (PlayerAlive()) Face(FlatTo(AimPoint()), windupTurnSpeed); // 停住时还会慢慢对准玩家
             return Vector3.zero;
         }
 
@@ -576,7 +638,7 @@ public class EnemyAI : MonoBehaviour
             case AttackPhase.Windup:
                 // 抬手时慢慢转向玩家：转得慢，所以往侧面翻滚能躲开（飞扑起跳后朝着定好的落点）
                 if (leapLocked) Face(leapDirection, 12f);
-                else if (PlayerAlive()) Face(FlatTo(player.transform.position), windupTurnSpeed);
+                else if (PlayerAlive()) Face(FlatTo(AimPoint()), windupTurnSpeed);
                 SetWeaponTint(true);
                 // 飞扑这类突进招：抬手时往玩家现在的位置冲，冲多远看玩家离多远，刚好落在能劈中的地方
                 if (hit.windupLunge > 0f) velocity = LeapVelocity(hit);
@@ -601,6 +663,14 @@ public class EnemyAI : MonoBehaviour
                 break;
 
             case AttackPhase.Recovery:
+                // 这一套把主角打倒了（被打飞出去，后面几刀够不着）：收刀，马上追过去补刀
+                if (knockedPlayerDown && punishDowned && retreatDistance <= 0f && !IsExecuting && GetComponent<BossFight>() == null
+                    && phaseTimer >= hit.recovery * downedRecoveryShare)
+                {
+                    EndPattern();
+                    attackCooldown = 0f;
+                    break;
+                }
                 // 整套打完：收招到一半，看要不要直接接下一套（玩家躲远了就冲过去追）
                 if (endsHere && !followUpTried && phaseTimer >= hit.recovery * followUpAt)
                 {
@@ -834,6 +904,7 @@ public class EnemyAI : MonoBehaviour
         pattern = next;
         lastPattern = next;
         hitIndex = 0;
+        knockedPlayerDown = false;
         State = EnemyState.Attack;
         StartHit();
     }
@@ -876,6 +947,7 @@ public class EnemyAI : MonoBehaviour
 
     void EndPattern()
     {
+        ReleaseExecutor();
         SetWeaponTint(false);
         phase = AttackPhase.None;
         attackCooldown = Random.Range(minAttackCooldown, maxAttackCooldown);
@@ -899,6 +971,7 @@ public class EnemyAI : MonoBehaviour
     void CheckHitPlayer(AttackData hit)
     {
         if (hitLanded) return;
+        if (IsExecuting) { CheckExecuteHit(hit); return; }
         GetHitBox(out Vector3 center, out Vector3 halfExtents);
         foreach (var col in Physics.OverlapBox(center, halfExtents, transform.rotation, ~0, QueryTriggerInteraction.Ignore))
         {
@@ -909,7 +982,10 @@ public class EnemyAI : MonoBehaviour
             float push = knockback * (hit.guardBreak ? 1.5f : 1f);
             float damage = hit.damage * damageMultiplier;
             if (target.TakeDamage(damage, transform.forward * push, hit.guardBreak, damage * hitImpact))
+            {
                 hitLanded = true;
+                if (playerController != null && playerController.IsKnockedDown) knockedPlayerDown = true;
+            }
             return;
         }
     }
@@ -921,6 +997,8 @@ public class EnemyAI : MonoBehaviour
         lastHitTime = Time.time;
         if (State == EnemyState.Idle || State == EnemyState.Return) State = EnemyState.Chase; // 被偷袭也会反击
 
+        // 剑插在身体里：挂在剑上不动，等主角一脚踢开（KickOffSword）
+        if (Down == DownPhase.Held && IsImpaled) return;
         // 被抓住的时候挨的这一下就是背刺：倒地，躺一会儿再爬起来
         if (Down == DownPhase.Held)
         {
@@ -1126,6 +1204,7 @@ public class EnemyAI : MonoBehaviour
 
     void Stagger(float duration, bool resetPoise = true)
     {
+        ReleaseExecutor();
         if (resetPoise) poiseDamage = 0f;
         IsHoldingWindup = false;
         queuedPattern = null; // 被打断了就不反击了
@@ -1233,6 +1312,8 @@ public class EnemyAI : MonoBehaviour
     /// <summary>被背刺：整段动作期间都动不了</summary>
     public void BeginCriticalHold(float duration)
     {
+        ReleaseExecutor();
+        IsImpaled = false;
         Down = DownPhase.Held;
         SetWeaponTint(false);
         phase = AttackPhase.None;
@@ -1245,6 +1326,9 @@ public class EnemyAI : MonoBehaviour
 
     void OnDied()
     {
+        ReleaseExecutor();
+        kickKilled = Time.time - KickedOffAt < 0.05f; // 就是这一脚（踢开时扣的血）打死的
+        IsImpaled = false;
         ClearPush();
         ClearGuard();
         recentDamage.Clear();
@@ -1259,6 +1343,11 @@ public class EnemyAI : MonoBehaviour
     void OnRespawned()
     {
         holdUntil = 0f;
+        ReleaseExecutor();
+        IsImpaled = false;
+        kickKilled = false;
+        KickedOffAt = -100f;
+        corpseSlide = Vector3.zero;
         // 复活时回到出生点
         cc.enabled = false;
         transform.SetPositionAndRotation(homePosition, homeRotation);
@@ -1291,6 +1380,178 @@ public class EnemyAI : MonoBehaviour
     // ---------- 小工具 ----------
 
     bool PlayerAlive() => player != null && !player.IsDead;
+
+    // ---------- 处决倒地的主角 ----------
+
+    /// <summary>正在处决倒地的主角（动画脚本用来让身体往下弯）</summary>
+    public bool IsExecuting => State == EnemyState.Attack && pattern != null && pattern == executePattern;
+
+    /// <summary>处决时身体往下弯多少（0~1）：举剑时一点点，劈下去时最大，收招时慢慢直起来</summary>
+    public float ExecuteLean
+    {
+        get
+        {
+            if (!IsExecuting) return 0f;
+            AttackData hit = CurrentHit;
+            switch (phase)
+            {
+                case AttackPhase.Windup:
+                    // 举剑时只弯一点点；从最高处往下劈的那一段越弯越低，劈到底时最大
+                    float raise = Mathf.Min(executeRaiseTime, hit.windup);
+                    if (phaseTimer <= raise) return 0.15f * Mathf.Clamp01(phaseTimer / Mathf.Max(0.01f, raise));
+                    return Mathf.Lerp(0.15f, 1f, Mathf.SmoothStep(0f, 1f, (phaseTimer - raise) / Mathf.Max(0.01f, hit.windup - raise)));
+                case AttackPhase.Active: return 1f;
+                case AttackPhase.Recovery: return 1f - Mathf.SmoothStep(0f, 1f, phaseTimer / Mathf.Max(0.01f, hit.recovery * 0.7f));
+            }
+            return 0f;
+        }
+    }
+
+    bool CanExecuteDowned()
+    {
+        if (!executeDowned || retreatDistance > 0f) return false;
+        if (GetComponent<BossFight>() != null || GetComponent<EnemyArcher>() != null) return false;
+        return executor == null || executor == this || !executor.IsExecuting;
+    }
+
+    /// <summary>主角躺在地上时身体（屁股）的位置；没有骨骼就用脚底</summary>
+    Vector3 DownedBodyPosition()
+    {
+        if (playerHips != null) return playerHips.position;
+        return player != null ? player.transform.position : transform.position;
+    }
+
+    /// <summary>处决时站的地方：躺着的身体侧边（靠自己这一边）</summary>
+    Vector3 ExecuteSpot()
+    {
+        Vector3 body = DownedBodyPosition();
+        Vector3 along = body - player.transform.position; // 脚 → 屁股：身体躺的方向
+        along.y = 0f;
+        if (along.sqrMagnitude < 0.01f) along = -player.transform.forward;
+        Vector3 side = Vector3.Cross(Vector3.up, along.normalized);
+        if (Vector3.Dot(transform.position - body, side) < 0f) side = -side;
+        Vector3 spot = body + side * executeRange * Mathf.Max(1f, transform.lossyScale.y);
+        spot.y = transform.position.y;
+        return spot;
+    }
+
+    /// <summary>出招时对准哪里：处决时对准躺着的身体，平时对准主角</summary>
+    Vector3 AimPoint() => IsExecuting ? DownedBodyPosition() : player.transform.position;
+
+    void StartExecute()
+    {
+        if (executePattern == null)
+        {
+            executePattern = new EnemyAttackPattern
+            {
+                name = "Execute",
+                endLag = 0.5f,
+                hits = new[]
+                {
+                    new AttackData
+                    {
+                        name = "Execute", animState = executeAnim, damage = executeDamage, staminaCost = 0f,
+                        windup = executeStrikeTime, windupHold = executeHold, active = 0.15f, recovery = 0.8f, lunge = 0.1f, hitstop = 0.15f,
+                        swingStart = new Vector3(-80f, 0f, 0f), swingEnd = new Vector3(70f, 0f, 0f),
+                    },
+                },
+            };
+        }
+        executePattern.hits[0].damage = executeDamage;
+        executePattern.hits[0].windupHold = executeHold;
+        executePattern.hits[0].windup = executeStrikeTime;
+        executor = this;
+        // 主角在剑劈下来之前不会自己爬起来（按翻滚还是能滚开）
+        if (playerController != null) playerController.ExtendLying(executeStrikeTime + executeHold + 0.3f);
+        StartPattern(executePattern);
+    }
+
+    /// <summary>处决的那一刀：看剑劈到的地方离躺着的身体够不够近（主角站着时的判定框够不着地上）</summary>
+    void CheckExecuteHit(AttackData hit)
+    {
+        if (!PlayerAlive() || playerController == null) return;
+        Vector3 toBody = FlatTo(DownedBodyPosition());
+        float reachHere = (reach + 0.6f) * Mathf.Max(1f, transform.lossyScale.y);
+        if (toBody.magnitude > reachHere || Vector3.Angle(transform.forward, toBody) > 60f) return;
+        float damage = hit.damage * damageMultiplier;
+        if (player.TakeDamage(damage, transform.forward * 0.5f, false, damage * hitImpact * 1.6f))
+        {
+            hitLanded = true;
+            GameFeel.Shake(0.9f);
+        }
+    }
+
+    void ReleaseExecutor()
+    {
+        if (executor == this) executor = null;
+    }
+
+    // ---------- 被主角处决：捅进去 → 挂在剑上 → 被踢开 ----------
+
+    /// <summary>剑插在身体里，挂在剑上不动</summary>
+    public bool IsImpaled { get; private set; }
+    /// <summary>剑插进去多久了（秒）</summary>
+    public float ImpaledTime => Time.time - impaledAt;
+
+    /// <summary>剑是从哪边捅进来的（从敌人指向主角，水平方向）：挂在剑上时身体往这边弯（正面 = 弯腰趴在剑上，背后 = 往后仰）</summary>
+    public Vector3 ImpalerDirection { get; private set; }
+    /// <summary>上一次被一脚踢下剑的时间</summary>
+    public float KickedOffAt { get; private set; } = -100f;
+    /// <summary>刚被踢下剑、被这一脚踢死：往外倒在地上再散架（EnemyAnimator、BoneScatter 用）</summary>
+    public bool DiedFromKick => health != null && !health.IsAlive && Time.time - KickedOffAt < 5f && kickKilled;
+    bool kickKilled;
+
+    /// <summary>主角的剑捅进来了（在扣血之前调用：这一下不会把它打倒）。impaler = 主角的位置</summary>
+    public void BeginImpale(Vector3 impaler)
+    {
+        IsImpaled = true;
+        impaledAt = Time.time;
+        Vector3 toImpaler = impaler - transform.position;
+        toImpaler.y = 0f;
+        ImpalerDirection = toImpaler.sqrMagnitude > 0.0001f ? toImpaler.normalized : -transform.forward;
+        StaggerCount++; // 重新播一次受击动作：被捅中的那一下
+    }
+
+    float slideOffTime; // 被踢中后顺着剑滑出去的时间：这段时间里先慢后快
+
+    /// <summary>
+    /// 主角一脚把它从剑上踢开：往后倒地、往后滑出去。死了的话尸体也会滑出去。
+    /// slideOff = 先顺着剑慢慢滑出去多久（秒），剑抽出来以后才被踢飞
+    /// </summary>
+    public void KickOffSword(float speed, float lift, float slideOff = 0f)
+    {
+        slideOffTime = Mathf.Max(0f, slideOff);
+        IsImpaled = false;
+        KickedOffAt = Time.time;
+        if (Down == DownPhase.Held)
+        {
+            Down = DownPhase.Down;
+            staggerTimer = Mathf.Max(staggerTimer, knockdownTime);
+            attackCooldown = Mathf.Max(attackCooldown, 0.8f);
+        }
+        Push(speed, lift, slideOffTime * 0.6f); // 活下来的（血厚的）：剑抽出一大半再飞出去
+        Vector3 away = player != null ? -FlatTo(player.transform.position) : -transform.forward;
+        away = away.sqrMagnitude > 0.0001f ? away.normalized : -transform.forward;
+        corpseSlide = away * speed / Mathf.Max(1f, transform.lossyScale.y);
+    }
+
+    /// <summary>被踢死以后：尸体沿地面往后滑一小段（碰到墙就停）</summary>
+    void UpdateCorpseSlide()
+    {
+        if (corpseSlide.sqrMagnitude < 0.01f) { corpseSlide = Vector3.zero; return; }
+        // 刚踢中：先顺着剑慢慢滑出去（剑一点点抽出来），之后才是被踢飞的速度、慢慢停下
+        float sinceKick = Time.time - KickedOffAt;
+        float ease = slideOffTime > 0f ? Mathf.Lerp(0.15f, 1f, Mathf.SmoothStep(0f, 1f, sinceKick / slideOffTime)) : 1f;
+        Vector3 step = corpseSlide * ease * Time.deltaTime;
+        float radius = cc != null ? cc.radius * transform.lossyScale.x : 0.3f;
+        if (Physics.Raycast(transform.position + Vector3.up * 0.6f, step.normalized, radius + step.magnitude, ~0, QueryTriggerInteraction.Ignore))
+        {
+            corpseSlide = Vector3.zero;
+            return;
+        }
+        transform.position += step;
+        corpseSlide *= Mathf.Exp(-5f * Time.deltaTime);
+    }
 
 
     /// <summary>

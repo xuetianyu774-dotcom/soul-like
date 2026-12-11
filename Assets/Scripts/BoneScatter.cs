@@ -11,6 +11,7 @@ using UnityEngine;
 /// </summary>
 [DisallowMultipleComponent]
 [RequireComponent(typeof(EnemyHealth))]
+[DefaultExecutionOrder(60)] // 在 EnemyAnimator 之后：记下的骨头速度包括被踢死往外倒的那一下
 public class BoneScatter : MonoBehaviour
 {
     [Tooltip("死后过多久散架（秒）：先让死亡动作踉跄一下，再垮成一堆骨头")]
@@ -72,7 +73,13 @@ public class BoneScatter : MonoBehaviour
             lastBonePositions[i] = groupBones[i] != null ? groupBones[i].position : transform.position;
             boneVelocities[i] = Vector3.zero;
         }
-        Invoke(nameof(Shatter), collapseDelay);
+        // 被主角一脚踢下剑踢死：先往外倒在地上（EnemyAnimator 做），摔到地上才散架
+        float delay = collapseDelay;
+        var ai = GetComponent<EnemyAI>();
+        var enemyAnimator = GetComponent<EnemyAnimator>();
+        if (ai != null && enemyAnimator != null && Time.time - ai.KickedOffAt < 0.05f)
+            delay = Mathf.Max(collapseDelay, enemyAnimator.kickToppleTime);
+        Invoke(nameof(Shatter), delay);
     }
 
     void OnRespawned()

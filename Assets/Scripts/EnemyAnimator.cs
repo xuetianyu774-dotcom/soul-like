@@ -45,6 +45,24 @@ public class EnemyAnimator : MonoBehaviour
     public string brokenState = "Broken";
     [Tooltip("崩架势后站起来（把跪下的动作倒着播）")]
     public string brokenRecoverState = "BrokenRecover";
+
+    [Header("处决 / 被处决")]
+    [Tooltip("处决倒地的主角时，身体往前弯多少度（让剑劈得到地上）")]
+    public float executeLeanAngle = 35f;
+    [Tooltip("被主角的剑捅进去后，过多久身体就“挂”住不动（秒）：先抖一下，再软在剑上")]
+    public float impaleSlumpTime = 0.15f;
+    [Tooltip("剑从正面捅进来：身体往前弯多少度（弯腰趴在剑上）")]
+    public float impaleLeanAngle = 40f;
+    [Tooltip("剑从背后捅进来：身体往后仰多少度（被剑挑起来，靠在主角身上）")]
+    public float impaleArchAngle = 32f;
+    [Tooltip("挂在剑上时头再往同一边垂下 / 仰起多少度")]
+    public float impaleHeadAngle = 25f;
+    [Tooltip("挂在剑上时被挑起来多高（米）：脚尖离开地面一点")]
+    public float impaleLift = 0.12f;
+    [Tooltip("被一脚踢下剑踢死：往外倒在地上用多久（秒），摔到地上才散架")]
+    public float kickToppleTime = 0.65f;
+    [Tooltip("被一脚踢下剑踢死：倒下去多少度（90 = 平躺在地上）")]
+    public float kickToppleAngle = 80f;
     [Tooltip("崩架势跪着时自动把模型抬高，膝盖、脚尖不陷进地里（跪下的动作是别的体型录的，骷髅腿的比例不一样）")]
     public bool keepKneesAboveGround = true;
 
@@ -77,8 +95,10 @@ public class EnemyAnimator : MonoBehaviour
         health = GetComponent<EnemyHealth>();
         characterController = GetComponent<CharacterController>();
         if (animator == null) animator = GetComponentInChildren<Animator>();
-        if (animator != null) animator.applyRootMotion = false; // 位置由 EnemyAI 控制
+        if (animator != null) { animator.applyRootMotion = false; baseCulling = animator.cullingMode; } // 位置由 EnemyAI 控制
     }
+
+    AnimatorCullingMode baseCulling;
 
     void OnEnable() => ai.HitStarted += OnHitStarted;
     void OnDisable() => ai.HitStarted -= OnHitStarted;
@@ -102,7 +122,14 @@ public class EnemyAnimator : MonoBehaviour
     {
         if (animator == null) return;
         // 砍中时停顿；延迟攻击时刀举在最高处几乎不动
-        animator.speed = Time.time < frozenUntil ? 0f : ai.IsHoldingWindup && ai.State == EnemyState.Attack ? 0.04f : 1f;
+        animator.speed = Time.time < frozenUntil ? 0f
+            : ai.DiedFromKick ? 0.15f // 被踢死、正往外倒：保持挨打的姿势，只慢慢动一点
+            : ai.IsImpaled && ai.ImpaledTime > impaleSlumpTime ? 0.05f // 挂在剑上：几乎不动
+            : ai.IsHoldingWindup && ai.State == EnemyState.Attack ? 0.04f : 1f;
+        // 处决 / 被处决时骨头是在动画上面再掰的：这时动画必须每一帧都重新摆好骨头，
+        // 不然（模型不在镜头里、动画偷懒不更新时）掰的角度、抬的高度会一帧一帧叠上去
+        bool posing = ai.IsImpaled || ai.DiedFromKick || impaleBlend > 0f || ai.ExecuteLean > 0f;
+        animator.cullingMode = posing ? AnimatorCullingMode.AlwaysAnimate : baseCulling;
         animator.SetFloat(ActionSpeed, attackAnimSpeed * Mathf.Max(0.1f, ai.actionSpeed));
         UpdateLocomotionParameters();
         UpdateMode();
@@ -122,8 +149,75 @@ public class EnemyAnimator : MonoBehaviour
     /// 崩架势（跪下、跪着、站起来）时：动画算完以后看最低的那根腿骨，陷进地里就把模型往上抬，离开崩架势再慢慢放回去。
     /// 在 LateUpdate 里做，这时骨头已经摆好了这一帧的姿势
     /// </summary>
+    static readonly HumanBodyBones[] LeanBones = { HumanBodyBones.Spine, HumanBodyBones.Chest, HumanBodyBones.UpperChest };
+    static readonly float[] LeanShare = { 0.5f, 0.3f, 0.2f };
+
+    /// <summary>处决倒地的主角：剑劈下去时身体往前弯</summary>
+    void ApplyExecuteLean()
+    {
+        if (animator == null || !animator.isHuman) return;
+        float angle = executeLeanAngle * ai.ExecuteLean;
+        if (angle <= 0.01f) return;
+        for (int i = 0; i < LeanBones.Length; i++)
+        {
+            Transform bone = animator.GetBoneTransform(LeanBones[i]);
+            if (bone != null) bone.rotation = Quaternion.AngleAxis(angle * LeanShare[i], transform.right) * bone.rotation;
+        }
+    }
+
+    float impaleBlend;     // 挂在剑上的姿势有多少（0~1）
+    Vector3 impaleToward;  // 身体往哪边弯（指向主角）
+    bool impaleFromFront;
+    static readonly HumanBodyBones[] HeadBones = { HumanBodyBones.Neck, HumanBodyBones.Head };
+
+    /// <summary>
+    /// 被主角的剑捅穿、挂在剑上：身体往主角那边弯（正面捅 = 弯腰趴在剑上，背后捅 = 往后仰），头也垂下 / 仰起，
+    /// 整个人被挑起来一点，刚捅进去时抖几下。被一脚踢死：保持这个姿势，以脚底为轴往外倒在地上（倒到地上 BoneScatter 才散架）
+    /// </summary>
+    void ApplyImpalePose()
+    {
+        if (animator == null || !animator.isHuman) return;
+        bool kicked = ai.DiedFromKick;
+        if (ai.IsImpaled)
+        {
+            impaleToward = ai.ImpalerDirection;
+            impaleFromFront = Vector3.Dot(transform.forward, impaleToward) > 0f;
+            impaleBlend = Mathf.SmoothStep(0f, 1f, ai.ImpaledTime / 0.25f);
+        }
+        else if (!kicked) impaleBlend = Mathf.MoveTowards(impaleBlend, 0f, Time.deltaTime / 0.25f);
+        if (impaleBlend <= 0.001f && !kicked) return;
+
+        Vector3 axis = Vector3.Cross(Vector3.up, impaleToward); // 绕这根轴转正角度 = 上半身往主角那边倒
+        if (axis.sqrMagnitude < 0.0001f) return;
+        axis.Normalize();
+        float body = (impaleFromFront ? impaleLeanAngle : impaleArchAngle) * impaleBlend;
+        if (ai.IsImpaled) body += Mathf.Sin(ai.ImpaledTime * 38f) * 2.5f * Mathf.Exp(-ai.ImpaledTime * 2.5f); // 刚捅进去抖几下
+
+        Transform hips = animator.GetBoneTransform(HumanBodyBones.Hips);
+        if (hips != null) hips.position += Vector3.up * impaleLift * transform.lossyScale.y * impaleBlend;
+        for (int i = 0; i < LeanBones.Length; i++)
+        {
+            Transform bone = animator.GetBoneTransform(LeanBones[i]);
+            if (bone != null) bone.rotation = Quaternion.AngleAxis(body * LeanShare[i], axis) * bone.rotation;
+        }
+        foreach (var b in HeadBones)
+        {
+            Transform bone = animator.GetBoneTransform(b);
+            if (bone != null) bone.rotation = Quaternion.AngleAxis(impaleHeadAngle * 0.5f * impaleBlend, axis) * bone.rotation;
+        }
+
+        // 被踢死：以脚底为轴，往远离主角的方向倒下去（越倒越快，像真的摔倒）
+        if (kicked && hips != null)
+        {
+            float t = Mathf.Clamp01((Time.time - ai.KickedOffAt) / Mathf.Max(0.05f, kickToppleTime));
+            hips.RotateAround(transform.position, -axis, kickToppleAngle * t * t);
+        }
+    }
+
     void LateUpdate()
     {
+        ApplyExecuteLean();
+        ApplyImpalePose();
         if (animator == null || (!keepKneesAboveGround && appliedLift <= 0f)) return;
         Transform model = animator.transform;
         if (model == transform) return; // 动画在根物体上（不会有这种情况），不能动根物体
@@ -248,7 +342,7 @@ public class EnemyAnimator : MonoBehaviour
         }
         if (dead)
         {
-            if (mode != Mode.Dead) Play(deathState, 0.1f);
+            if (mode != Mode.Dead && !ai.DiedFromKick) Play(deathState, 0.1f); // 被踢死的不播死亡动作：往外倒（ApplyImpalePose）
             mode = Mode.Dead;
             return;
         }

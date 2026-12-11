@@ -46,7 +46,13 @@ public class PlayerHUD : MonoBehaviour
     public PlayerSouls souls;
     public Text soulsText;
 
+    [Tooltip("被打倒后体力恢复变慢时，体力条变成这个颜色（慢慢变回原来的颜色）")]
+    public Color staminaSlowColor = new Color(0.35f, 0.42f, 0.3f);
+
     Camera cam;
+    Image staminaFill;
+    Color staminaBaseColor;
+    float staminaSlowBlend;
     float displayedSouls = -1f;
     int promptFrame = -1;
     float bannerUntil;
@@ -83,6 +89,18 @@ public class PlayerHUD : MonoBehaviour
         bannerUntil = Time.time + duration;
     }
 
+    /// <summary>体力恢复变慢（被打倒的惩罚）时，体力条变暗；恢复正常后慢慢变回来</summary>
+    void TintStaminaBar()
+    {
+        if (staminaFill == null)
+        {
+            if (staminaBar.fill == null || (staminaFill = staminaBar.fill.GetComponent<Image>()) == null) return;
+            staminaBaseColor = staminaFill.color;
+        }
+        staminaSlowBlend = Mathf.MoveTowards(staminaSlowBlend, stats.IsStaminaRegenSlowed ? 1f : 0f, Time.deltaTime * 3f);
+        staminaFill.color = Color.Lerp(staminaBaseColor, staminaSlowColor, staminaSlowBlend);
+    }
+
     void Update()
     {
         if (stats != null)
@@ -96,6 +114,7 @@ public class PlayerHUD : MonoBehaviour
             {
                 staminaBar.SetValue(stats.Stamina / stats.maxStamina);
                 staminaBar.SetLengthScale(stats.maxStamina / referenceMaxStamina);
+                TintStaminaBar();
             }
             if (deathScreen != null) SetVisible(deathScreen, stats.IsDead);
         }

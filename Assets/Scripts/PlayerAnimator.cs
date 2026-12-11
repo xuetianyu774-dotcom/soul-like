@@ -73,6 +73,18 @@ public class PlayerAnimator : MonoBehaviour
     [Tooltip("仰过去以后多久回正（秒）。重击 × 1.6")]
     public float recoilRecoverTime = 0.4f;
 
+    [Header("举盾姿势修正")]
+    [Tooltip("举盾动作原本是侧身站的，只叠上半身时会多转一截，盾跑到右前方。打开后每帧把上半身拧回来，让盾在身体正前方")]
+    public bool fixBlockPose = true;
+    [Tooltip("盾在正前方偏左多少度（0 = 正中间；负数 = 偏左，左手拿盾时自然一点）")]
+    public float blockShieldYaw = -10f;
+    [Tooltip("盾面往上仰多少度（0 = 竖直对着前面）")]
+    public float blockShieldTilt = 8f;
+    [Tooltip("盾面朝向修正多少（0 = 不转盾，1 = 完全摆正）")]
+    [Range(0f, 1f)] public float blockShieldFaceFix = 0.8f;
+    [Tooltip("修正多快生效 / 放下盾后多快恢复（每秒）")]
+    public float blockPoseBlendSpeed = 8f;
+
     enum Mode { Locomotion, Attack, Roll, Hit, Dead, Scripted, Down, GetUp }
     enum Upper { Empty, Drink, Block }
 
@@ -101,6 +113,14 @@ public class PlayerAnimator : MonoBehaviour
     const float RecoilAttack = 0.07f; // 多快仰到最大（秒）
     float recoilAmount, recoilDuration, recoilTime = 99f;
     Vector3 recoilAxis;
+
+    // 举盾姿势修正
+    static readonly HumanBodyBones[] BlockTwistBones = { HumanBodyBones.Spine, HumanBodyBones.Chest, HumanBodyBones.UpperChest };
+    static readonly float[] BlockTwistShare = { 0.45f, 0.35f, 0.2f };
+    float blockPoseWeight;
+    Transform shield;
+    bool shieldSearched;
+    Quaternion shieldBaseLocalRotation;
 
     void Awake()
     {
@@ -137,7 +157,8 @@ public class PlayerAnimator : MonoBehaviour
         if (animator == null) return;
 
         // 打中敌人时的停顿：动画也冻住，打击感更强
-        animator.speed = combat != null && combat.InHitstop ? 0f : 1f;
+        // 打中时停顿；处决时剑插在敌人身体里：刺出去的姿势几乎停住，等着踢
+        animator.speed = combat != null && combat.InHitstop ? 0f : combat != null && combat.IsImpaleHolding ? 0.06f : 1f;
 
         UpdateLocomotionParameters();
         UpdateMode();
@@ -338,6 +359,154 @@ public class PlayerAnimator : MonoBehaviour
 
     /// <summary>动画算完以后再叠加晃动（这时骨头已经摆好这一帧的姿势）</summary>
     void LateUpdate()
+    {
+        ApplyBlockPose();
+        ApplyRecoil();
+        ApplyCriticalPin();
+        ApplyCriticalAim();
+        CaptureCriticalPin();
+    }
+
+    // 剑插在敌人身体里时握剑的手在哪（相对主角自己），踢腿时把手钉回这里
+    Vector3 pinHandLocal;
+    Quaternion pinHandRotation;
+    bool hasPin;
+
+    /// <summary>挂在剑上的最后一刻：记下握剑的手的位置和朝向（已经掰正过的）</summary>
+    void CaptureCriticalPin()
+    {
+        if (combat == null || !combat.IsImpaleHolding || animator == null || !animator.isHuman) return;
+        Transform hand = animator.GetBoneTransform(HumanBodyBones.RightHand);
+        if (hand == null) return;
+        pinHandLocal = transform.InverseTransformPoint(hand.position);
+        pinHandRotation = Quaternion.Inverse(transform.rotation) * hand.rotation;
+        hasPin = true;
+    }
+
+    /// <summary>
+    /// 一脚把敌人踢下剑：踢腿动作的右手会往回摆，会把剑先带出来。
+    /// 用两节骨头的 IK（上臂、前臂）把手拉回刺进去时的位置、恢复当时的手腕朝向：腿在踢，剑还插在身体里
+    /// </summary>
+    void ApplyCriticalPin()
+    {
+        if (combat == null || !hasPin || animator == null || !animator.isHuman) return;
+        float w = combat.CriticalPinWeight;
+        if (w <= 0.001f) { if (!combat.IsImpaleHolding && combat.CriticalAimWeight <= 0f) hasPin = false; return; }
+        Transform upper = animator.GetBoneTransform(HumanBodyBones.RightUpperArm);
+        Transform lower = animator.GetBoneTransform(HumanBodyBones.RightLowerArm);
+        Transform hand = animator.GetBoneTransform(HumanBodyBones.RightHand);
+        if (upper == null || lower == null || hand == null) return;
+
+        Vector3 target = Vector3.Lerp(hand.position, transform.TransformPoint(pinHandLocal), w);
+        SolveTwoBone(upper, lower, hand, target);
+        hand.rotation = Quaternion.Slerp(hand.rotation, transform.rotation * pinHandRotation, w);
+    }
+
+    /// <summary>两节骨头的 IK：转上臂、弯手肘，让手腕到 target（够不着就伸直指向它）</summary>
+    static void SolveTwoBone(Transform upper, Transform lower, Transform hand, Vector3 target)
+    {
+        Vector3 a = upper.position, b = lower.position, c = hand.position;
+        float lab = Vector3.Distance(a, b), lcb = Vector3.Distance(b, c);
+        float lat = Mathf.Clamp(Vector3.Distance(a, target), 0.01f, lab + lcb - 0.001f);
+        float Angle(Vector3 x, Vector3 y) => Mathf.Acos(Mathf.Clamp(Vector3.Dot(x.normalized, y.normalized), -1f, 1f));
+        float acAb0 = Angle(c - a, b - a);
+        float baBc0 = Angle(a - b, c - b);
+        float acAt0 = Angle(c - a, target - a);
+        float acAb1 = Mathf.Acos(Mathf.Clamp((lcb * lcb - lab * lab - lat * lat) / (-2f * lab * lat), -1f, 1f));
+        float baBc1 = Mathf.Acos(Mathf.Clamp((lat * lat - lab * lab - lcb * lcb) / (-2f * lab * lcb), -1f, 1f));
+        Vector3 axis0 = Vector3.Cross(c - a, b - a);
+        if (axis0.sqrMagnitude < 1e-6f) axis0 = Vector3.Cross(c - a, Vector3.up);
+        axis0.Normalize();
+        Vector3 axis1 = Vector3.Cross(c - a, target - a);
+        Quaternion r0 = Quaternion.AngleAxis((acAb1 - acAb0) * Mathf.Rad2Deg, Quaternion.Inverse(upper.rotation) * axis0);
+        Quaternion r1 = Quaternion.AngleAxis((baBc1 - baBc0) * Mathf.Rad2Deg, Quaternion.Inverse(lower.rotation) * axis0);
+        Quaternion r2 = axis1.sqrMagnitude > 1e-8f
+            ? Quaternion.AngleAxis(acAt0 * Mathf.Rad2Deg, Quaternion.Inverse(upper.rotation) * axis1.normalized)
+            : Quaternion.identity;
+        Quaternion handRotation = hand.rotation;
+        upper.localRotation = upper.localRotation * (r0 * r2);
+        lower.localRotation = lower.localRotation * r1;
+        hand.rotation = handRotation;
+    }
+
+    /// <summary>
+    /// 举盾时把上半身绕竖直轴拧回来，让盾落在身体正前方，再把盾面摆正。
+    /// 每帧都按动画算好的姿势重新算一遍，所以换了举盾动作也能用。
+    /// </summary>
+    Transform criticalSword;
+
+    /// <summary>
+    /// 背刺 / 处决：刺击动作本来是往斜上方捅的，剑会从敌人肩膀旁边擦过去。
+    /// 刺进去时把前臂和手腕掰一下，让剑身对准敌人胸口、从身体另一边穿出来（PlayerCombat 算好要穿过哪一点、掰多少）
+    /// </summary>
+    void ApplyCriticalAim()
+    {
+        if (combat == null || animator == null || !animator.isHuman) return;
+        float w = combat.CriticalAimWeight;
+        if (w <= 0.001f) return;
+        Transform hand = animator.GetBoneTransform(HumanBodyBones.RightHand);
+        Transform forearm = animator.GetBoneTransform(HumanBodyBones.RightLowerArm);
+        if (hand == null || forearm == null) return;
+        if (criticalSword == null) criticalSword = hand.Find("PlayerSword");
+        if (criticalSword == null) return;
+
+        // 先转前臂一半，再让手腕补剩下的：手臂看起来是自己伸过去的，不是只有手腕折过去
+        for (int step = 0; step < 2; step++)
+        {
+            Vector3 want = combat.CriticalAimPoint - criticalSword.position;
+            if (want.sqrMagnitude < 0.0025f) return;
+            Quaternion turn = Quaternion.FromToRotation(criticalSword.forward, want.normalized);
+            Transform bone = step == 0 ? forearm : hand;
+            // 手被钉住（踢腿时）：只转手腕，不转前臂（转前臂会把手带离钉住的位置）
+            float share = step == 0 ? 0.5f * (1f - combat.CriticalPinWeight) : 1f;
+            bone.rotation = Quaternion.Slerp(Quaternion.identity, turn, w * share) * bone.rotation;
+        }
+    }
+
+    void ApplyBlockPose()
+    {
+        if (animator == null) return;
+        if (!shieldSearched)
+        {
+            shieldSearched = true;
+            foreach (var t in GetComponentsInChildren<Transform>(true))
+                if (t.name == "PlayerShield") { shield = t; break; }
+            if (shield != null) shieldBaseLocalRotation = shield.localRotation;
+        }
+        if (shield == null) return;
+
+        bool want = fixBlockPose && upper == Upper.Block && (stats == null || !stats.IsDead);
+        blockPoseWeight = Mathf.MoveTowards(blockPoseWeight, want ? 1f : 0f, Time.deltaTime * blockPoseBlendSpeed);
+        shield.localRotation = shieldBaseLocalRotation; // 盾不是骨头，动画不会帮它复位
+        if (blockPoseWeight <= 0.001f) return;
+        float w = Mathf.SmoothStep(0f, 1f, blockPoseWeight);
+
+        // 1) 上半身拧回来：盾中心要在“正前方偏左 blockShieldYaw 度”的方向上
+        Transform spine = animator.GetBoneTransform(HumanBodyBones.Spine);
+        if (spine != null)
+        {
+            Vector3 toShield = shield.position - spine.position;
+            toShield.y = 0f;
+            Vector3 target = Quaternion.AngleAxis(blockShieldYaw, Vector3.up) * transform.forward;
+            if (toShield.sqrMagnitude > 0.0004f)
+            {
+                float yaw = Mathf.Clamp(Vector3.SignedAngle(toShield, target, Vector3.up), -80f, 80f) * w;
+                for (int i = 0; i < BlockTwistBones.Length; i++)
+                {
+                    Transform bone = animator.GetBoneTransform(BlockTwistBones[i]);
+                    if (bone != null) bone.rotation = Quaternion.AngleAxis(yaw * BlockTwistShare[i], Vector3.up) * bone.rotation;
+                }
+            }
+        }
+
+        // 2) 盾面摆正：盾面（盾的 up 方向）朝前，稍微往上仰一点
+        Vector3 face = shield.up;
+        Vector3 wantFace = Quaternion.AngleAxis(-blockShieldTilt, transform.right) * transform.forward;
+        Quaternion fix = Quaternion.FromToRotation(face, wantFace);
+        shield.rotation = Quaternion.Slerp(Quaternion.identity, fix, w * blockShieldFaceFix) * shield.rotation;
+    }
+
+    void ApplyRecoil()
     {
         if (animator == null || recoilTime >= RecoilAttack + recoilDuration) return;
         if (stats != null && stats.IsDead) { recoilTime = 99f; return; }

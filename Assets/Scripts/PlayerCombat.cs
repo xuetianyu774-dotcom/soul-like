@@ -146,6 +146,31 @@ public class PlayerCombat : MonoBehaviour
     [Tooltip("处决时把玩家吸到敌人面前多远的地方（米），大块头会自动乘上体型")]
     public float riposteDistance = 1f;
 
+    [Header("背刺 / 处决的过程：捅进去 → 挂在剑上 → 一脚踢开")]
+    [Tooltip("开始背刺 / 处决后多久剑刺进身体（秒）：对准刺击动作里剑刺到最深的那一刻（Stabbing 动作是 0.9 秒左右）")]
+    public float criticalStabTime = 0.9f;
+    [Tooltip("捅进去时就打出（几乎）全部伤害，和黑魂一样：能打死的话血条直接掉到只剩一丝，\n" +
+             "踢中时扣掉最后这一丝才死、才散架。这里是留下的那一丝占最大血量的比例（至少留 1 点）")]
+    [Range(0f, 0.2f)] public float criticalSliverShare = 0.02f;
+    [Tooltip("剑插在敌人身体里停多久再踢（秒）：敌人弯腰挂在剑上、被挑起来一点，中间再喷一下血")]
+    public float criticalImpaleHold = 0.7f;
+    [Tooltip("刺进去时把剑摆正：剑身对准敌人胸口、从身体另一边穿出来（刺击动作本来是往斜上方捅的）")]
+    public bool criticalAimSword = true;
+    [Tooltip("剑尖对准敌人胸口再往前多远的地方（米）：越大剑越平，穿出来得越多")]
+    public float criticalAimThrough = 0.45f;
+    [Tooltip("踢开时把敌人踢出去多快（米/秒），大块头自动减少")]
+    public float criticalKickPush = 7f;
+    [Tooltip("踢开时把敌人踢得往上飞多少（0 = 贴着地面倒下去）")]
+    public float criticalKickLift = 1.5f;
+    [Tooltip("开始踢以后多久脚踢到敌人（秒）：对准踢腿动作里腿伸直的那一刻")]
+    public float criticalKickContact = 0.45f;
+    [Tooltip("踢中以后剑从敌人身体里抽出来用多久（秒）：敌人先顺着剑慢慢滑出去，剑一路对着身体退出来，最后拔出来时再喷一下。\n" +
+             "越大抽得越慢")]
+    public float criticalPullOutTime = 0.45f;
+    [Tooltip("踢腿时握剑的手留在原地（剑还插在敌人身体里），只有腿在踢；踢中以后敌人滑下剑，剑才出来。\n" +
+             "取消勾选 = 踢腿动作的手会往回摆，剑在脚踢到之前就被带出来")]
+    public bool criticalHoldSwordDuringKick = true;
+
     [Header("命中判定（选中角色时场景里会画出红框）")]
     public float reach = 1.8f;
     public float width = 1.6f;
@@ -168,6 +193,26 @@ public class PlayerCombat : MonoBehaviour
     public bool InHitstop => hitstopTimer > 0f;
     /// <summary>背刺过程中玩家无敌（和黑魂一样）</summary>
     public bool IsInvulnerable => IsAttacking && criticalTarget != null;
+    /// <summary>处决中：剑插在敌人身体里，等着一脚踢开（动画脚本用来把刺出去的姿势停住）</summary>
+    public bool IsImpaleHolding => criticalTarget != null && criticalStage == CriticalStage.Impaled;
+    /// <summary>处决时把剑摆正的程度（0~1）：刺进去前一点开始变成 1，踢开后变回 0。PlayerAnimator 用它掰手腕</summary>
+    public float CriticalAimWeight { get; private set; }
+    /// <summary>
+    /// 踢腿时把握剑的手钉在刺进去时的位置的程度（0~1）：踢的整段是 1，踢中以后跟着剑抽出来慢慢变回 0。
+    /// PlayerAnimator 用它做手臂 IK
+    /// </summary>
+    public float CriticalPinWeight
+    {
+        get
+        {
+            if (!criticalHoldSwordDuringKick || criticalTarget == null) return 0f;
+            if (criticalStage == CriticalStage.Kick) return 1f;
+            if (criticalStage != CriticalStage.Released) return 0f;
+            return 1f - Mathf.SmoothStep(0f, 1f, (Time.time - pullOutStartedAt) / Mathf.Max(0.05f, criticalPullOutTime));
+        }
+    }
+    /// <summary>处决时剑要穿过的那一点（敌人胸口再往前一点）</summary>
+    public Vector3 CriticalAimPoint { get; private set; }
     /// <summary>每出一招触发一次，PlayerAnimator 用它来播放攻击动画</summary>
     public event Action<AttackData> AttackStarted;
     /// <summary>还剩几把飞刀</summary>
@@ -192,6 +237,10 @@ public class PlayerCombat : MonoBehaviour
     CharacterController criticalTargetCC; // 背刺时和它之间的碰撞先关掉，才能贴到它背后
     bool riposting;        // 这一下是处决（敌人崩架势跪着），不是背刺
     bool riposteFromFront; // 处决时玩家在敌人前面（吸到正前方）还是后面
+    enum CriticalStage { None, Stab, Impaled, Kick, Released }
+    CriticalStage criticalStage;
+    float criticalTotalDamage, criticalDealt;
+    AttackData criticalKick; // 踢开用的那一脚（按 Kick 的时间做，运行时生成）
     PlayerHUD hud;
     float snapSpeed;
     AttackData current;
@@ -257,8 +306,9 @@ public class PlayerCombat : MonoBehaviour
         if (buffered != AttackInput.None && Time.time - bufferedAt > inputBufferTime)
             buffered = AttackInput.None;
 
-        // 背刺中：一直贴在敌人正背后（打中停顿时也要贴着）
-        if (criticalTarget != null && IsAttacking) HoldBackstabPosition();
+        // 背刺中：一直贴在敌人正背后（打中停顿时也要贴着）；踢开以后就不贴了
+        if (criticalTarget != null && IsAttacking && criticalStage != CriticalStage.Released) HoldBackstabPosition();
+        UpdateCriticalAim();
 
         // 打中时的停顿：招式和武器都冻住一小会儿
         if (hitstopTimer > 0f)
@@ -332,14 +382,14 @@ public class PlayerCombat : MonoBehaviour
         }
         else if ((input == AttackInput.Light || input == AttackInput.Kick) && TryFindBackstabTarget(out EnemyHealth target))
         {
-            current = backstab; // 在敌人背后：踢腿也算背刺
+            current = CriticalStabData(); // 在敌人背后：踢腿也算背刺
             comboIndex = 0;
             criticalTarget = target;
             riposting = false;
         }
         else if ((input == AttackInput.Light || input == AttackInput.Kick) && TryFindRiposteTarget(out EnemyHealth broken, out bool inFront))
         {
-            current = backstab; // 处决：敌人崩架势跪着，用同一个刺击动作
+            current = CriticalStabData(); // 处决：敌人崩架势跪着，用同一个刺击动作
             comboIndex = 0;
             criticalTarget = broken;
             riposting = true;
@@ -365,7 +415,7 @@ public class PlayerCombat : MonoBehaviour
         Phase = AttackPhase.Windup;
         phaseTimer = 0f;
         hitThisSwing.Clear();
-        if (criticalTarget != null) BeginBackstab();
+        if (criticalTarget != null) { criticalStage = CriticalStage.Stab; BeginBackstab(); }
         else FaceAttackDirection(1f);
         AttackStarted?.Invoke(current);
     }
@@ -462,7 +512,7 @@ public class PlayerCombat : MonoBehaviour
     void BeginBackstab()
     {
         var ai = criticalTarget.GetComponent<EnemyAI>();
-        if (ai != null) ai.BeginCriticalHold(current.windup + current.active + current.recovery + 0.3f);
+        if (ai != null) ai.BeginCriticalHold(current.windup + current.active + criticalImpaleHold + criticalKickContact + kick.active + 0.5f);
 
         criticalTargetCC = criticalTarget.GetComponent<CharacterController>();
         if (characterController != null && criticalTargetCC != null)
@@ -509,9 +559,125 @@ public class PlayerCombat : MonoBehaviour
         }
     }
 
+    AttackData criticalStab;
+    bool impaleSpurted;
+    bool kickWhooshPlayed;
+
+    /// <summary>
+    /// 处决时把剑摆正的程度：剑刺到最深之前 0.17 秒开始变成 1，挂在剑上、准备踢的时候一直是 1，
+    /// 踢中（敌人飞出去）以后很快变回 0。剑要穿过的点 = 敌人胸口（屁股和胸之间）再往主角面前方向多一点
+    /// </summary>
+    void UpdateCriticalAim()
+    {
+        bool aim = criticalAimSword && criticalTarget != null && IsAttacking
+            && ((criticalStage == CriticalStage.Stab && (Phase != AttackPhase.Windup || phaseTimer >= current.windup - 0.17f))
+                || criticalStage == CriticalStage.Impaled || criticalStage == CriticalStage.Kick);
+        // 踢中以后：剑一路对着敌人身体，按 Critical Pull Out Time 慢慢抽出来
+        float sincePull = Time.time - pullOutStartedAt;
+        bool pulling = criticalAimSword && criticalTarget != null && criticalStage == CriticalStage.Released && sincePull < criticalPullOutTime;
+        if (pulling) CriticalAimWeight = Mathf.Min(CriticalAimWeight, 1f - Mathf.SmoothStep(0f, 1f, sincePull / Mathf.Max(0.05f, criticalPullOutTime)));
+        else CriticalAimWeight = Mathf.MoveTowards(CriticalAimWeight, aim ? 1f : 0f, Time.deltaTime / (aim ? 0.17f : 0.2f));
+        // 剑尖快离开身体的时候：拔出来，再喷一下
+        if (pulling && !pullOutSprayed && sincePull >= criticalPullOutTime * 0.75f)
+        {
+            pullOutSprayed = true;
+            Vector3 point = criticalTarget.transform.position + Vector3.up * 1.1f * criticalTarget.transform.lossyScale.y;
+            Vector3 away = criticalTarget.transform.position - transform.position;
+            away.y = 0f;
+            away = away.sqrMagnitude > 0.0001f ? away.normalized : transform.forward;
+            GameFeel.SwordPulledOut(criticalTarget, point, -away + Vector3.up * 0.6f);
+        }
+        if (criticalTarget == null) return;
+        if (criticalAnimator == null || criticalAnimatorOwner != criticalTarget)
+        {
+            criticalAnimatorOwner = criticalTarget;
+            criticalAnimator = criticalTarget.GetComponentInChildren<Animator>();
+        }
+        Transform hips = criticalAnimator != null && criticalAnimator.isHuman ? criticalAnimator.GetBoneTransform(HumanBodyBones.Hips) : null;
+        Transform chest = criticalAnimator != null && criticalAnimator.isHuman ? criticalAnimator.GetBoneTransform(HumanBodyBones.Chest) : null;
+        Vector3 body = hips != null && chest != null ? Vector3.Lerp(hips.position, chest.position, 0.6f)
+            : criticalTarget.transform.position + Vector3.up * 1.1f * criticalTarget.transform.lossyScale.y;
+        Vector3 forward = transform.forward;
+        forward.y = 0f;
+        CriticalAimPoint = body + forward.normalized * criticalAimThrough;
+    }
+    Animator criticalAnimator;
+    EnemyHealth criticalAnimatorOwner;
+    float pullOutStartedAt = -100f;
+    bool pullOutSprayed = true;
+
+    /// <summary>背刺 / 处决的刺击：和 Backstab 一样，只是刺进去的时间按 Critical Stab Time（对准动作里刺到最深的时候）</summary>
+    AttackData CriticalStabData()
+    {
+        if (criticalStab == null) criticalStab = new AttackData();
+        criticalStab.name = backstab.name;
+        criticalStab.animState = backstab.animState;
+        criticalStab.damage = backstab.damage;
+        criticalStab.staminaCost = backstab.staminaCost;
+        criticalStab.windup = Mathf.Max(0.05f, criticalStabTime);
+        criticalStab.active = backstab.active;
+        criticalStab.recovery = backstab.recovery;
+        criticalStab.lunge = 0f;
+        criticalStab.hitstop = backstab.hitstop;
+        criticalStab.swingStart = backstab.swingStart;
+        criticalStab.swingEnd = backstab.swingEnd;
+        return criticalStab;
+    }
+
+    /// <summary>剑插在敌人身体里停够了：换成踢腿的动作（还贴在敌人身后，还是无敌）</summary>
+    void StartCriticalKick()
+    {
+        if (criticalKick == null) criticalKick = new AttackData();
+        criticalKick.name = "CriticalKick";
+        criticalKick.animState = kick.animState;
+        criticalKick.damage = 0f;
+        criticalKick.staminaCost = 0f;
+        criticalKick.windup = criticalKickContact;
+        criticalKick.active = kick.active;
+        criticalKick.recovery = kick.recovery + 0.1f;
+        criticalKick.lunge = 0f;
+        criticalKick.hitstop = 0.1f;
+        criticalKick.swingStart = kick.swingStart;
+        criticalKick.swingEnd = kick.swingEnd;
+        current = criticalKick;
+        Phase = AttackPhase.Windup;
+        phaseTimer = 0f;
+        hitThisSwing.Clear();
+        criticalStage = CriticalStage.Kick;
+        kickWhooshPlayed = false;
+        AttackStarted?.Invoke(current);
+    }
+
+    /// <summary>把挂在剑上的敌人踢开：往后倒、往后滑，剩下的伤害打完。withFeel = 有踢中的声音、特效</summary>
+    void KickOffCriticalTarget(bool withFeel)
+    {
+        criticalStage = CriticalStage.Released;
+        var enemy = criticalTarget;
+        if (enemy == null) return;
+        var ai = enemy.GetComponent<EnemyAI>();
+        if (ai != null) ai.KickOffSword(criticalKickPush, criticalKickLift, withFeel ? criticalPullOutTime : 0f);
+        pullOutStartedAt = Time.time;
+        pullOutSprayed = !withFeel;
+        float rest = Mathf.Max(0f, criticalTotalDamage - criticalDealt);
+        criticalDealt = criticalTotalDamage;
+        if (withFeel)
+        {
+            Vector3 point = enemy.transform.position + Vector3.up * 1.1f * enemy.transform.lossyScale.y;
+            Vector3 away = enemy.transform.position - transform.position;
+            away.y = 0f;
+            away = away.sqrMagnitude > 0.0001f ? away.normalized : transform.forward;
+            GameFeel.CriticalKick(enemy, point, away + Vector3.up * 0.3f, current.hitstop); // 剑拔出来那一下的喷溅在 UpdateCriticalAim 里
+        }
+        if (enemy.IsAlive && rest > 0f) enemy.TakeDamage(rest);
+    }
+
     /// <summary>背刺结束（播完、被打断、死亡）：恢复和那个敌人之间的碰撞</summary>
     void EndBackstab()
     {
+        // 还挂在剑上就被打断了（比如主角死了）：照样把它放下来，剩下的伤害也打完
+        if (criticalTarget != null && (criticalStage == CriticalStage.Impaled || criticalStage == CriticalStage.Kick))
+            KickOffCriticalTarget(false);
+        criticalStage = CriticalStage.None;
         if (characterController != null && criticalTargetCC != null)
             Physics.IgnoreCollision(characterController, criticalTargetCC, false);
         criticalTargetCC = null;
@@ -528,6 +694,12 @@ public class PlayerCombat : MonoBehaviour
         {
             case AttackPhase.Windup:
                 LungeVelocity = transform.forward * lungeSpeed;
+                // 处决的踢腿：腿踢出去的风声（脚踢到之前一点点响）
+                if (criticalStage == CriticalStage.Kick && !kickWhooshPlayed && phaseTimer >= current.windup - 0.18f)
+                {
+                    kickWhooshPlayed = true;
+                    GameFeel.Play(Sfx.SwingLight, transform.position + Vector3.up * 0.8f, 0.7f, 0.75f);
+                }
                 if (criticalTarget == null) FaceAttackDirection(10f * Time.deltaTime); // 抬手时还能微调方向
                 if (phaseTimer >= current.windup)
                 {
@@ -551,6 +723,19 @@ public class PlayerCombat : MonoBehaviour
 
             case AttackPhase.Recovery:
                 LungeVelocity = Vector3.zero;
+                // 挂在剑上一半的时候：剑往里一顶，再喷一下
+                if (criticalStage == CriticalStage.Impaled && !impaleSpurted && phaseTimer >= criticalImpaleHold * 0.5f && criticalTarget != null)
+                {
+                    impaleSpurted = true;
+                    Vector3 through = criticalTarget.transform.position + Vector3.up * 1.1f * criticalTarget.transform.lossyScale.y + transform.forward * 0.25f;
+                    GameFeel.ImpaleThrough(criticalTarget, through, transform.forward + Vector3.up * 0.1f, false);
+                }
+                // 剑插在敌人身体里停一下，然后一脚踢开
+                if (criticalStage == CriticalStage.Impaled && phaseTimer >= criticalImpaleHold)
+                {
+                    StartCriticalKick();
+                    break;
+                }
                 // 背刺要整段播完才能接下一招
                 if (buffered != AttackInput.None && criticalTarget == null && phaseTimer >= current.recovery * cancelPoint)
                 {
@@ -652,12 +837,31 @@ public class PlayerCombat : MonoBehaviour
         // 背刺：直接打中被抓住的那个敌人，不用判定框
         if (criticalTarget != null)
         {
-            if (criticalTarget.IsAlive && !criticalTarget.Invulnerable && hitThisSwing.Add(criticalTarget))
+            if (!criticalTarget.IsAlive || criticalTarget.Invulnerable || !hitThisSwing.Add(criticalTarget)) return;
+            Vector3 stabPoint = criticalTarget.transform.position + Vector3.up * 1.1f * criticalTarget.transform.lossyScale.y;
+            if (criticalStage == CriticalStage.Stab)
             {
-                criticalTarget.TakeDamage(current.damage * multiplier * (riposting ? riposteDamageMultiplier : 1f));
+                // 捅进去：扣掉（几乎）全部伤害，但不会打死，敌人挂在剑上
+                criticalTotalDamage = current.damage * multiplier * (riposting ? riposteDamageMultiplier : 1f);
+                // 捅进去就打出全部伤害，只是不打死：能打死的话留一丝血（踢中时才扣掉、才死）
+                float sliver = Mathf.Max(1f, criticalTarget.maxHealth * criticalSliverShare);
+                float stab = Mathf.Min(criticalTotalDamage, criticalTarget.Health - sliver);
+                var ai = criticalTarget.GetComponent<EnemyAI>();
+                if (ai != null) ai.BeginImpale(transform.position);
+                if (stab > 0f) criticalTarget.TakeDamage(stab);
+                criticalDealt = Mathf.Max(0f, stab);
+                criticalStage = CriticalStage.Impaled;
+                impaleSpurted = false;
                 hitstopTimer = current.hitstop;
-                Vector3 stabPoint = criticalTarget.transform.position + Vector3.up * 1.1f * criticalTarget.transform.lossyScale.y;
                 GameFeel.Backstab(criticalTarget, stabPoint, -transform.forward + Vector3.up * 0.5f, current.hitstop);
+                // 剑从身体另一边穿出来：那一边也喷出去
+                GameFeel.ImpaleThrough(criticalTarget, stabPoint + transform.forward * 0.25f * criticalTarget.transform.lossyScale.x, transform.forward + Vector3.up * 0.15f, true);
+            }
+            else if (criticalStage == CriticalStage.Kick)
+            {
+                // 一脚踢开：剑拔出来，剩下的伤害打完（这时才死、才散架）
+                hitstopTimer = current.hitstop;
+                KickOffCriticalTarget(true);
             }
             return;
         }

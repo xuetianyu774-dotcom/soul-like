@@ -41,6 +41,9 @@ public class PlayerHealing : MonoBehaviour
     PlayerController controller;
     PlayerCombat combat;
     float timer;
+    AudioSource drinkSource; // 喝药的“咕咚”用自己的声道：被打断时可以马上停掉
+    bool drinkSoundPlayed;
+    const float SecondGulpInClip = 0.58f; // drink_N.wav 里第二口在 0.58 秒
     bool healed;
     Vector3[] hiddenBaseScales;
     float shown = 1f; // 1 = 拿在手上，0 = 收起来了
@@ -80,11 +83,17 @@ public class PlayerHealing : MonoBehaviour
         }
 
         timer += Time.deltaTime;
+        // 让第二口“咕咚”刚好落在回血前一点（瓶子在嘴边的时候）
+        if (!drinkSoundPlayed && timer >= healPoint - SecondGulpInClip - 0.1f)
+        {
+            drinkSoundPlayed = true;
+            PlayDrinkSound();
+        }
         if (!healed && timer >= healPoint)
         {
             healed = true;
             stats.Heal(healAmount);
-            GameFeel.Play(Sfx.Heal, transform.position + Vector3.up, 0.8f);
+            GameFeel.Play(Sfx.Heal, transform.position + Vector3.up, 0.7f);
         }
 
         // 瓶子举到嘴边再放下
@@ -138,11 +147,24 @@ public class PlayerHealing : MonoBehaviour
         IsDrinking = true;
         timer = 0f;
         healed = false;
+        drinkSoundPlayed = false;
         if (flaskVisual != null)
         {
             if (animateFlask) flaskVisual.localPosition = flaskLowPosition;
             flaskVisual.gameObject.SetActive(true);
         }
+    }
+
+    void PlayDrinkSound()
+    {
+        if (drinkSource == null)
+        {
+            drinkSource = gameObject.AddComponent<AudioSource>();
+            drinkSource.playOnAwake = false;
+            drinkSource.minDistance = 2f;
+            drinkSource.maxDistance = 30f;
+        }
+        GameFeel.PlayOn(drinkSource, Sfx.Drink, 0.75f, Random.Range(0.97f, 1.03f));
     }
 
     void Finish()
@@ -154,6 +176,7 @@ public class PlayerHealing : MonoBehaviour
     /// <summary>被打断（被打中、死亡）。已经用掉的那一瓶不会退回。</summary>
     public void Cancel()
     {
+        if (drinkSource != null) drinkSource.Stop(); // 被打断就不再“咕咚”了
         Finish();
     }
 

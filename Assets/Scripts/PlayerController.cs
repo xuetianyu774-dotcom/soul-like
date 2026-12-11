@@ -82,13 +82,29 @@ public class PlayerController : MonoBehaviour
     public float getUpTime = 1.5f;
     [Tooltip("躺在地上时按翻滚可以直接滚开，不用等慢慢爬起来")]
     public bool rollToRecover = true;
+    [Tooltip("倒下多久以后（秒）怪物就能打到你。刚被打倒那一下无敌，之后躺在地上会被追打、被处决。\n" +
+             "不会早于摔到地上（Knockdown Fall Time）：那时才能按翻滚滚开，保证每一刀都来得及躲")]
+    public float downVulnerableAfter = 0.6f;
+    [Tooltip("爬起来的最后这一段（占起身时间的比例）无敌，不会刚站起来又挨打")]
+    [Range(0f, 1f)] public float getUpInvulnerableShare = 0.5f;
+    [Tooltip("爬起来（或滚开）以后多久内不会再被打倒（秒），防止被连续打倒起不来")]
+    public float reKnockdownImmunity = 1.5f;
 
-    /// <summary>被打倒了：倒下 → 躺着 → 爬起来，整段时间不能动、也不会再挨打</summary>
+    /// <summary>被打倒了：倒下 → 躺着 → 爬起来，整段时间不能动</summary>
     public bool IsKnockedDown => knockdownTimer > 0f;
     /// <summary>被打倒后正在爬起来</summary>
     public bool IsGettingUp => IsKnockedDown && knockdownTimer <= getUpTime;
+    /// <summary>被打倒后过了多久（秒）</summary>
+    public float KnockdownElapsed => IsKnockedDown ? Time.time - knockdownStartedAt : 0f;
     /// <summary>已经倒在地上了（可以翻滚起身）</summary>
-    public bool IsOnGround => IsKnockedDown && KnockdownTotal - knockdownTimer >= knockdownFallTime;
+    public bool IsOnGround => IsKnockedDown && KnockdownElapsed >= knockdownFallTime;
+    /// <summary>倒在地上、会挨打（刚摔下去的那一下和快站起来的那一段不会）</summary>
+    public bool IsDownVulnerable => IsKnockedDown && KnockdownElapsed >= Mathf.Max(downVulnerableAfter, knockdownFallTime)
+        && knockdownTimer > getUpTime * getUpInvulnerableShare;
+    /// <summary>躺在地上、还没开始爬（怪物处决用）</summary>
+    public bool IsLyingDown => IsDownVulnerable && !IsGettingUp;
+    /// <summary>现在能不能被打倒（刚爬起来的一小段时间不会）</summary>
+    public bool CanBeKnockedDown => !IsKnockedDown && Time.time >= knockdownImmuneUntil;
     /// <summary>被打倒的次数（动画脚本用它重播摔倒动作）</summary>
     public int KnockdownCount { get; private set; }
     float KnockdownTotal => knockdownFallTime + knockdownLieTime + getUpTime;
@@ -126,6 +142,8 @@ public class PlayerController : MonoBehaviour
     float hitStunTimer;
     float guardStunTimer;
     float knockdownTimer;
+    float knockdownStartedAt;
+    float knockdownImmuneUntil;
     Vector3 knockbackVelocity;
     float knockbackDecay = 20f; // 击退速度每秒减多少（重击减得慢，滑得远）
     float rollTimer;
@@ -208,7 +226,11 @@ public class PlayerController : MonoBehaviour
             && cooldownTimer <= 0f && controller.isGrounded && HasStamina())
         {
             rollBufferTimer = 0f;
-            if (wakeRoll) { knockdownTimer = 0f; hitStunTimer = 0f; knockbackVelocity = Vector3.zero; }
+            if (wakeRoll)
+            {
+                knockdownTimer = 0f; hitStunTimer = 0f; knockbackVelocity = Vector3.zero;
+                knockdownImmuneUntil = Time.time + reKnockdownImmunity;
+            }
             StartRoll(moveDirection);
         }
 
@@ -370,7 +392,23 @@ public class PlayerController : MonoBehaviour
     {
         ApplyHit(knockback, KnockdownTotal, true); // 打断攻击、喝药，整段时间都算硬直；按重击推开
         knockdownTimer = KnockdownTotal;
+        knockdownStartedAt = Time.time;
+        knockdownImmuneUntil = Time.time + KnockdownTotal + reKnockdownImmunity;
         KnockdownCount++;
+    }
+
+    /// <summary>
+    /// 怪物要处决躺在地上的主角：让主角再多躺 seconds 秒（不会在刀劈下来之前自己爬起来）。
+    /// 已经在爬起来了就不管。按翻滚还是可以滚开。
+    /// </summary>
+    public void ExtendLying(float seconds)
+    {
+        if (!IsKnockedDown || IsGettingUp) return;
+        float need = getUpTime + seconds;
+        if (knockdownTimer >= need) return;
+        knockdownImmuneUntil += need - knockdownTimer;
+        knockdownTimer = need;
+        hitStunTimer = Mathf.Max(hitStunTimer, need);
     }
 
     /// <summary>用盾挡住了攻击：被震退一小步，盾还举着</summary>

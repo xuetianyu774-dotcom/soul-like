@@ -34,6 +34,7 @@ public class TitleScreen : MonoBehaviour
     enum Page { Press, Menu, Slots, Confirm, Settings, Starting }
 
     static bool returning;
+    static float selectQuietUntil; // 换页后自动选中第一个按钮时不要响“嗒”
     static Font serif;
 
     Page page;
@@ -200,7 +201,7 @@ public class TitleScreen : MonoBehaviour
             pressGlow.color = new Color(0.62f, 0.42f, 0.2f, 0.25f + 0.3f * pulse); // 暖色的光
             if (pageTime > 0.4f && AnyButtonPressed())
             {
-                GameFeel.Play(Sfx.Souls, CameraPosition(), 0.5f, 0.8f);
+                UiSound(Sfx.MenuOpen, 0.8f);
                 SetPage(Page.Menu);
             }
             return;
@@ -251,7 +252,16 @@ public class TitleScreen : MonoBehaviour
 
     static bool MouseMoved() => Mouse.current != null && Mouse.current.delta.ReadValue().sqrMagnitude > 0.01f;
 
-    Vector3 CameraPosition() => Camera.main != null ? Camera.main.transform.position : Vector3.zero;
+    static Vector3 CameraPosition() => Camera.main != null ? Camera.main.transform.position : Vector3.zero;
+
+    static void UiSound(Sfx id, float volume, float pitch = 1f) => GameFeel.Play(id, CameraPosition(), volume, pitch);
+
+    /// <summary>点按钮：先做事，再“咚”一声（进游戏的按钮有自己的声音，就不响了）</summary>
+    void Click(Action onClick)
+    {
+        onClick();
+        if (page != Page.Starting) UiSound(Sfx.UiConfirm, 0.6f);
+    }
 
     // ===================== 换页 =====================
 
@@ -259,6 +269,7 @@ public class TitleScreen : MonoBehaviour
     {
         page = next;
         pageTime = 0f;
+        selectQuietUntil = Time.unscaledTime + 0.4f;
         if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
         if (next == Page.Menu) RefreshMenu();
         StartCoroutine(SelectSoon());
@@ -349,7 +360,7 @@ public class TitleScreen : MonoBehaviour
 
     IEnumerator StartRoutine(int slot, bool newGame)
     {
-        GameFeel.Play(Sfx.BonfireLit, CameraPosition(), 0.7f, 1.1f);
+        UiSound(Sfx.MenuStart, 0.85f);
 
         // 渐渐变黑
         for (float t = 0f; t < 0.7f; t += Time.unscaledDeltaTime)
@@ -510,7 +521,7 @@ public class TitleScreen : MonoBehaviour
         colors.selectedColor = new Color(0.95f, 0.75f, 0.45f, 0.13f); // 整行亮一点就好
         colors.pressedColor = new Color(0.95f, 0.75f, 0.45f, 0.25f);
         button.colors = colors;
-        button.onClick.AddListener(() => onClick());
+        button.onClick.AddListener(() => Click(onClick));
 
         var frame = Rect("Frame", rect);
         Stretch(frame);
@@ -584,7 +595,7 @@ public class TitleScreen : MonoBehaviour
         var button = rect.gameObject.AddComponent<Button>();
         button.targetGraphic = background;
         button.colors = HighlightColors();
-        button.onClick.AddListener(() => onClick());
+        button.onClick.AddListener(() => Click(onClick));
         var text = Label(rect, label, serif, 38, TextColor, Vector2.zero, Vector2.zero);
         Stretch(text.rectTransform);
         var item = rect.gameObject.AddComponent<MenuItem>();
@@ -684,7 +695,11 @@ public class TitleScreen : MonoBehaviour
         public Text label;
         public Color normal;
 
-        public void OnSelect(BaseEventData data) { if (label != null) label.color = Gold; }
+        public void OnSelect(BaseEventData data)
+        {
+            if (label != null) label.color = Gold;
+            if (Time.unscaledTime >= selectQuietUntil) UiSound(Sfx.UiSelect, 0.3f, UnityEngine.Random.Range(0.95f, 1.05f));
+        }
         public void OnDeselect(BaseEventData data) { if (label != null) label.color = normal; }
 
         public void OnPointerEnter(PointerEventData data)

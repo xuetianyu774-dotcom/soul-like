@@ -76,7 +76,7 @@ public class ItemPickup : MonoBehaviour
                 if (souls != null) souls.Add(amount);
                 break;
         }
-        GameFeel.Play(Sfx.Souls, transform.position + Vector3.up * 0.5f, 1f);
+        GameFeel.Play(Sfx.ItemPickup, transform.position + Vector3.up * 0.5f, 0.8f, Random.Range(0.97f, 1.03f));
         if (hud != null) hud.ShowBanner(bannerText, 2.5f);
         gameObject.SetActive(false);
         SaveSystem.RequestSave();
