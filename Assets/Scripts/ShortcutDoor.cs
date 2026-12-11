@@ -77,7 +77,17 @@ public class ShortcutDoor : MonoBehaviour
             IsOpen = true;
             if (hud != null) hud.ShowBanner("SHORTCUT OPENED", 2f);
             GameFeel.Play(Sfx.DoorOpen, transform.position + Vector3.up, 1f);
+            SaveSystem.RequestSave();
         }
+    }
+
+    /// <summary>读档：门以前开过了，直接开着</summary>
+    public void OpenInstantly()
+    {
+        if (hinge != null && !IsOpen && openProgress <= 0f) closedRotation = hinge.localRotation;
+        IsOpen = true;
+        openProgress = 1f;
+        ApplyRotation();
     }
 
     void ApplyRotation()

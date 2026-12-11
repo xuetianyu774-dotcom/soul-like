@@ -112,6 +112,17 @@ public class EnemyHealth : MonoBehaviour
         if (respawnTime > 0f) Invoke(nameof(Respawn), respawnTime);
     }
 
+    /// <summary>读档：这个敌人已经死了（不掉魂、不播声音、不触发死亡事件），身体留着</summary>
+    public void SetDeadSilently()
+    {
+        CancelInvoke();
+        StayDead = true;
+        KeepBody = true;
+        Health = 0f;
+        SetFlash(false);
+        SetInteractable(false);
+    }
+
     /// <summary>重置敌人：回满血，死了的复活，回到出生点（篝火休息时调用）</summary>
     public void ResetEnemy()
     {

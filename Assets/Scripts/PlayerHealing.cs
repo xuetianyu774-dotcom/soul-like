@@ -158,6 +158,13 @@ public class PlayerHealing : MonoBehaviour
     }
 
     /// <summary>回血瓶上限 +amount（捡到道具时调用），这次也多给 amount 瓶</summary>
+    /// <summary>读档：回血瓶上限</summary>
+    public void SetMaxCharges(int amount)
+    {
+        maxCharges = amount;
+        Charges = amount;
+    }
+
     public void AddMaxCharges(int amount)
     {
         maxCharges += amount;

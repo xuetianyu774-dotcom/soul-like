@@ -43,9 +43,18 @@ public class Bonfire : MonoBehaviour
     float interactionTimer;
     int sitFrame;
 
+    bool restored; // 读档时已经设好了点没点燃
+
     void Start()
     {
-        SetLit(litAtStart);
+        if (!restored) SetLit(litAtStart);
+    }
+
+    /// <summary>读档：这个篝火以前点燃过</summary>
+    public void RestoreLit()
+    {
+        restored = true;
+        SetLit(true);
     }
 
     void Update()
@@ -197,6 +206,7 @@ public class Bonfire : MonoBehaviour
         Vector3 face = transform.position - spawn;
         face.y = 0f;
         player.SetRespawnPoint(spawn, face.sqrMagnitude > 0.001f ? Quaternion.LookRotation(face) : transform.rotation);
+        SaveSystem.NoteBonfire(this); // 自动保存
     }
 
     void SetLit(bool lit)

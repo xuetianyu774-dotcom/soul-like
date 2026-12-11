@@ -31,6 +31,9 @@ public static class InputBlocker
         }
     }
 
+    /// <summary>全部解除（回标题画面重新加载场景时用）</summary>
+    public static void ResetAll() => ResetOnPlay();
+
     // 每次点 Play 时重置，防止上一次没关掉菜单导致一直被挡住
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     static void ResetOnPlay()

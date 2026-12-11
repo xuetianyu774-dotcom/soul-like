@@ -49,6 +49,10 @@ public class BossFight : MonoBehaviour
     public bool assembleIntro = true;
     [Tooltip("怒吼后过多久把操作还给玩家（秒）")]
     public float introRoarTime = 1.8f;
+    [Tooltip("吼的时候出不出声。骷髅没有声带，默认不出声：吼的那一刻 Boss 音乐直接全音量响起，用音乐盖过去。活物 Boss 可以勾上")]
+    public bool roarVoice = false;
+    [Tooltip("勾上 Roar Voice 时用哪个声音（BossRoar = 嗓子吼，BoneRoar = 骨头版）")]
+    public Sfx roarSound = Sfx.BossRoar;
 
     [Header("战吼（开场爬起来后、进第二阶段时）")]
     [Tooltip("招式表里战吼那一招的名字（伤害 0）。这招只在这两个时候用，不会被随机挑到；招式表里没有这招就不吼")]
@@ -232,13 +236,20 @@ public class BossFight : MonoBehaviour
     }
 
     /// <summary>音乐：两层同时开始播放（保证对齐），第二层先静音，第二阶段再淡入</summary>
-    void StartMusic()
+    /// <summary>吼：默认不出声（骷髅没有声带），勾上 Roar Voice 才播声音</summary>
+    void PlayRoar(float pitch)
+    {
+        if (roarVoice) GameFeel.Play(roarSound, transform.position + Vector3.up * 2f, 1f, pitch);
+    }
+
+    void StartMusic(bool instant = false)
     {
         if (musicA.clip == null) return;
         musicA.Play();
         if (musicB.clip != null) { musicB.timeSamples = 0; musicB.Play(); }
         musicTargetA = 1f;
         musicTargetB = 0f;
+        if (instant) musicA.volume = musicVolume * GameSettings.MusicVolume;
     }
 
     /// <summary>登场演出：黑烟拼骨头 → 点火 → 怒吼（这时出现名字、血条、音乐）→ 把操作还给玩家</summary>
@@ -258,10 +269,10 @@ public class BossFight : MonoBehaviour
         if (animatorDriver != null) animatorDriver.PlayScripted(roarTime, "WarCry", "Roar");
         yield return new WaitForSeconds(roarAt);
         if (!InFight) yield break;
-        GameFeel.Play(Sfx.BossRoar, transform.position + Vector3.up * 2f, 1f);
+        PlayRoar(1f);
         GameFeel.Shake(0.5f);
         bar.Show(true);
-        StartMusic();
+        StartMusic(true); // 不淡入，直接全音量砸下来
 
         yield return new WaitForSeconds(Mathf.Max(0f, roarTime - roarAt));
         if (!InFight) yield break;
@@ -285,7 +296,7 @@ public class BossFight : MonoBehaviour
     {
         yield return new WaitForSeconds(0.6f);
         if (!InFight) yield break;
-        GameFeel.Play(Sfx.BossRoar, transform.position + Vector3.up * 2f, 1f);
+        PlayRoar(1f);
         GameFeel.Shake(0.4f);
         ai.WakeUp();
         // 爬起来以后才能被打、被锁定
@@ -315,7 +326,7 @@ public class BossFight : MonoBehaviour
         // ……重新拼起来，开始爬的时候吼一声
         while (InFight && ai.Down == DownPhase.Down) yield return null;
         if (!InFight) { transforming = false; yield break; }
-        if (!HasWarCry()) GameFeel.Play(Sfx.BossRoar, transform.position + Vector3.up * 2f, 1f, 0.85f); // 有战吼的话爬起来后再吼
+        if (!HasWarCry()) PlayRoar(0.85f); // 有战吼的话爬起来后再吼
         GameFeel.Play(Sfx.Shockwave, transform.position, 0.8f);
         GameFeel.ShockwaveRing(transform.position, 4f);
         GameFeel.Shake(0.7f);
@@ -324,6 +335,7 @@ public class BossFight : MonoBehaviour
         glow.enabled = true;
         glow.intensity = 6f;
         musicTargetB = 1f;
+        if (musicB.isPlaying) musicB.volume = musicVolume * GameSettings.MusicVolume; // 二阶段的音乐一下子加进来
 
         while (InFight && ai.Down != DownPhase.None) yield return null;
         if (!InFight) { transforming = false; yield break; }
@@ -345,7 +357,7 @@ public class BossFight : MonoBehaviour
         // 战吼吼出来的那一刻：吼声 + 震屏
         if (hit.damage <= 0f && !hit.projectile && hit.name == warCryPattern)
         {
-            GameFeel.Play(Sfx.BossRoar, transform.position + Vector3.up * 2f, 1f, InPhase2 ? 0.85f : 1f);
+            PlayRoar(InPhase2 ? 0.85f : 1f);
             GameFeel.Shake(0.5f);
             return;
         }
@@ -398,10 +410,30 @@ public class BossFight : MonoBehaviour
         }
 
         GameFeel.Play(Sfx.Victory, transform.position, 1f);
+        SaveSystem.RequestSave();
         GameFeel.Shake(0.5f);
         if (hud != null) StartCoroutine(VictoryBanner());
 
         // 雾门消散，篝火出现
+        if (fogGates != null)
+            foreach (var gate in fogGates)
+                if (gate != null) gate.gameObject.SetActive(false);
+        if (victoryObjects != null)
+            foreach (var go in victoryObjects)
+                if (go != null) go.SetActive(true);
+    }
+
+    /// <summary>读档：Boss 以前就打倒了。骨头散在地上，雾门没了，打赢后出现的东西都在</summary>
+    public void RestoreDefeated()
+    {
+        if (Defeated) return;
+        Defeated = true;
+        pendingDormant = false;
+        health.SetDeadSilently();
+        if (glow != null) glow.enabled = false;
+        if (ai != null) ai.SetDormant();
+        if (UseIntro) intro.Scatter();
+        else foreach (var r in GetComponentsInChildren<Renderer>()) r.enabled = false;
         if (fogGates != null)
             foreach (var gate in fogGates)
                 if (gate != null) gate.gameObject.SetActive(false);

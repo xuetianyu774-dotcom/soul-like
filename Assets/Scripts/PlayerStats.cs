@@ -177,6 +177,19 @@ public class PlayerStats : MonoBehaviour
         Stamina = Mathf.Min(Stamina, maxStamina);
     }
 
+    public Vector3 SpawnPosition => spawnPosition;
+    public Quaternion SpawnRotation => spawnRotation;
+
+    /// <summary>把玩家放到某个位置（读档用）</summary>
+    public void PlaceAt(Vector3 position, Quaternion rotation)
+    {
+        if (characterController != null) characterController.enabled = false;
+        transform.SetPositionAndRotation(position, rotation);
+        if (characterController != null) characterController.enabled = true;
+        var playerController = GetComponent<PlayerController>();
+        if (playerController != null) playerController.LastSafePosition = position;
+    }
+
     /// <summary>设置死亡后的复活点（篝火休息时调用）</summary>
     public void SetRespawnPoint(Vector3 position, Quaternion rotation)
     {

@@ -18,6 +18,8 @@ public class EnemyBerserker : MonoBehaviour
     [Header("怒吼")]
     [Tooltip("怒吼是招式表里的哪一招（招式名字）")]
     public string roarPattern = "Roar";
+    [Tooltip("吼的声音。骷髅默认用骨头版；活物敌人可以改成 BossRoar")]
+    public Sfx roarSound = Sfx.BoneRoar;
     [Tooltip("玩家离多近（米）才会吼")]
     public float roarRange = 7f;
     [Tooltip("发现玩家后多久第一次吼（秒）")]
@@ -220,7 +222,7 @@ public class EnemyBerserker : MonoBehaviour
         ai.minAttackCooldown = rageAttackCooldown.x;
         ai.maxAttackCooldown = rageAttackCooldown.y;
         ai.randomDelayChance = 0f;
-        GameFeel.Play(Sfx.BossRoar, transform.position + Vector3.up * 1.6f, 0.9f, 1.35f);
+        GameFeel.Play(roarSound, transform.position + Vector3.up * 1.6f, 0.9f, 1.35f);
         GameFeel.Shake(0.25f);
     }
 

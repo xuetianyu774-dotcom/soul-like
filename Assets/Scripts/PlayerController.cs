@@ -65,7 +65,7 @@ public class PlayerController : MonoBehaviour
     public bool IsSprinting { get; private set; }
 
     /// <summary>最后一次稳稳站在地上的位置（掉坑摔死时，血迹放在这里，而不是坑底）</summary>
-    public Vector3 LastSafePosition { get; private set; }
+    public Vector3 LastSafePosition { get; set; }
 
     /// <summary>当前按的移动方向（已换算成相对相机，世界坐标）。没按就是零。</summary>
     public Vector3 MoveInputDirection { get; private set; }

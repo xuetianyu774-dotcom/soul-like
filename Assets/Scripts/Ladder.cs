@@ -189,6 +189,16 @@ public class Ladder : MonoBehaviour
         kickLocked = true;
         if (playerAnimator != null) playerAnimator.PlayAction("Kick", 0.1f);
         GameFeel.Play(Sfx.Kick, TopStand + Vector3.up, 0.9f);
+        SaveSystem.RequestSave();
+    }
+
+    /// <summary>读档：梯子以前踢下来过，直接放好</summary>
+    public void LowerInstantly()
+    {
+        if (IsLowered && dropProgress >= 1f) return;
+        IsLowered = true;
+        dropProgress = 1f;
+        ApplyDropPose();
     }
 
     /// <summary>梯子绕着平台边倒下去，越倒越快，最后砸在墙上</summary>

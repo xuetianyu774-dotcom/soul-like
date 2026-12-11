@@ -65,6 +65,7 @@ public class BossIntro : MonoBehaviour
         public Quaternion pileRotation;
         public float launch;              // 什么时候起飞（演出时间）
         public float spinAxisSeed, seed;
+        public float sizeRank;            // 0 = 最小的骨头，1 = 最大的（决定声音高低、轻重）
         public bool arrived;
         public Vector3 fallFrom;          // 死亡散架：从哪里开始掉、往上弹多快、掉多久
         public Quaternion fallFromRotation;
@@ -78,6 +79,8 @@ public class BossIntro : MonoBehaviour
     float clock, speed = 1f, totalTime;
     bool launchAssigned;
     float nextClack;
+    float nextRattle;
+    AudioSource bedSource; // 拼骨头时垫底的长声音用自己的声道（不和短音效抢）
     bool cameraActive;
     ThirdPersonCamera cameraRig;
     Transform player;
@@ -167,6 +170,7 @@ public class BossIntro : MonoBehaviour
         {
             var p = bySize[i];
             float rank = bySize.Count > 1 ? i / (bySize.Count - 1f) : 0f;
+            p.sizeRank = 1f - rank;
             float radius = pileRadius * scale * Mathf.Lerp(0.15f, 1f, rank) * Mathf.Sqrt(Random.Range(0.3f, 1f));
             float angle = Random.Range(0f, Mathf.PI * 2f);
             Vector3 spot = home + new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle)) * radius;
@@ -236,6 +240,16 @@ public class BossIntro : MonoBehaviour
         cameraActive = cameraRig != null;
 
         GameFeel.Play(Sfx.Shockwave, home, 0.6f, 0.45f); // 低沉的轰隆声
+        // 整个拼骨头过程垫在底下的阴森声音（低嗡鸣 + 黑烟低语 + 骨头摩擦 + 结尾往上涨）；重来时演出变快，声音只稍微加快一点，免得变尖
+        if (bedSource == null)
+        {
+            bedSource = gameObject.AddComponent<AudioSource>();
+            bedSource.playOnAwake = false;
+            bedSource.rolloffMode = AudioRolloffMode.Linear;
+            bedSource.minDistance = 8f;
+            bedSource.maxDistance = 60f;
+        }
+        GameFeel.PlayOn(bedSource, Sfx.BoneGather, speed > 1f ? 0.4f : 0.5f, Mathf.Min(speed, 1.15f));
         GameFeel.Shake(0.15f);
 
         while (!AllArrived() || clock < totalTime) yield return null;
@@ -373,10 +387,11 @@ public class BossIntro : MonoBehaviour
                 {
                     // 落地：咔啦一声，扬起一点灰
                     p.arrived = true;
-                    if (Time.time >= nextClack)
+                    if (Time.time >= nextClack || p.sizeRank > 0.85f)
                     {
                         nextClack = Time.time + 0.05f;
-                        GameFeel.Play(Sfx.HitBone, p.pilePosition, 0.5f, Random.Range(0.75f, 1.05f));
+                        GameFeel.Play(Sfx.BoneClatter, p.pilePosition, Mathf.Lerp(0.3f, 0.65f, p.sizeRank),
+                            Mathf.Lerp(1.15f, 0.8f, p.sizeRank) * Random.Range(0.95f, 1.05f));
                     }
                     for (int i = 0; i < 2; i++)
                         EmitSmoke(p.pilePosition + Random.insideUnitSphere * 0.2f * scale, (Random.insideUnitSphere + Vector3.up) * 0.5f * scale,
@@ -457,6 +472,12 @@ public class BossIntro : MonoBehaviour
                 Quaternion rotation = Quaternion.Euler(jitter * 14f * shake) * p.pileRotation;
                 p.transform.SetPositionAndRotation(position, rotation);
                 if (lift > 0.05f && Random.value < 0.5f) EmitTrail(position, scale);
+                // 在地上抖：骨头互相碰得“咯咯”轻响
+                if (shake > 0.3f && Time.time >= nextRattle)
+                {
+                    nextRattle = Time.time + Random.Range(0.05f, 0.13f);
+                    GameFeel.Play(Sfx.BoneClick, position, Random.Range(0.08f, 0.16f) * shake, Random.Range(0.95f, 1.25f));
+                }
             }
             else if (t < p.launch + flightTime)
             {
@@ -474,10 +495,12 @@ public class BossIntro : MonoBehaviour
             {
                 // 拼上去了：咔哒一声，冒一小团烟
                 p.arrived = true;
-                if (Time.time >= nextClack)
+                // 大骨头声音低、重一点；小骨头高、轻一点
+                if (Time.time >= nextClack || p.sizeRank > 0.85f)
                 {
-                    nextClack = Time.time + 0.06f;
-                    GameFeel.Play(Sfx.HitBone, targetPosition, 0.45f, Random.Range(0.7f, 0.95f));
+                    nextClack = Time.time + 0.07f;
+                    GameFeel.Play(Sfx.BoneClick, targetPosition, Mathf.Lerp(0.3f, 0.75f, p.sizeRank),
+                        Mathf.Lerp(1.1f, 0.72f, p.sizeRank) * Random.Range(0.95f, 1.05f));
                 }
                 for (int i = 0; i < 4; i++)
                     EmitSmoke(targetPosition + Random.insideUnitSphere * 0.3f * scale, Random.insideUnitSphere * 0.8f * scale, Random.Range(0.4f, 0.8f) * scale, Random.Range(0.5f, 0.9f));

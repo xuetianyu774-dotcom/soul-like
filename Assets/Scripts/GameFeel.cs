@@ -8,6 +8,7 @@ public enum Sfx
     Footstep, Roll, EnemyDeath, PlayerDeath, Heal, BonfireLit, Rest, DoorOpen, FogPass, Souls,
     BossRoar, Shockwave, Victory,
     BowDraw, BowRelease, ArrowHit,
+    BoneClick, BoneClatter, BoneRoar, BoneGather,
 }
 
 /// <summary>敌人身体是什么做的：决定砍中时的声音和特效</summary>
@@ -87,6 +88,7 @@ public class GameFeel : MonoBehaviour
         { Sfx.Rest, "rest" }, { Sfx.DoorOpen, "door_open" }, { Sfx.FogPass, "fog_pass" }, { Sfx.Souls, "souls" },
         { Sfx.BossRoar, "boss_roar" }, { Sfx.Shockwave, "shockwave" }, { Sfx.Victory, "victory" },
         { Sfx.BowDraw, "bow_draw" }, { Sfx.BowRelease, "bow_release" }, { Sfx.ArrowHit, "arrow_hit" },
+        { Sfx.BoneClick, "bone_click" }, { Sfx.BoneClatter, "bone_clatter" }, { Sfx.BoneRoar, "bone_roar" }, { Sfx.BoneGather, "bone_gather" },
     };
 
     readonly Dictionary<Sfx, AudioClip[]> clips = new Dictionary<Sfx, AudioClip[]>();
@@ -271,6 +273,22 @@ public class GameFeel : MonoBehaviour
     {
         var feel = Instance;
         if (feel != null) feel.PlayInternal(id, position, volume, pitch);
+    }
+
+    /// <summary>
+    /// 用调用者自己的 AudioSource 播（长的声音用这个：公共的 20 个声道轮流用，短音效一多就会把长声音挤掉）。
+    /// 音量同样跟着总音量 / 音效音量走。
+    /// </summary>
+    public static void PlayOn(AudioSource source, Sfx id, float volume = 1f, float pitch = 1f)
+    {
+        var feel = Instance;
+        if (feel == null || source == null) return;
+        if (!feel.clips.TryGetValue(id, out var list) || list.Length == 0) return;
+        source.spatialBlend = feel.spatialBlend;
+        source.pitch = pitch;
+        source.volume = Mathf.Clamp01(volume * feel.sfxVolume * feel.masterVolume * GameSettings.SfxVolume);
+        source.clip = list[Random.Range(0, list.Length)];
+        source.Play();
     }
 
     void PlayInternal(Sfx id, Vector3 position, float volume, float pitch)

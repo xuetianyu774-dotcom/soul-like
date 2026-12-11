@@ -81,6 +81,15 @@ public class ThirdPersonCamera : MonoBehaviour
     }
 
     /// <summary>结束过场镜头：慢慢回到玩家身后，朝 lookDirection 看</summary>
+    /// <summary>马上跳到角色身后（读档传送后用，不要从原来的位置慢慢飞过去）</summary>
+    public void SnapBehindTarget()
+    {
+        if (target == null) return;
+        EndCinematic(target.forward);
+        cinematicWeight = 0f;
+        pivot = target.position + Vector3.up * pivotHeight;
+    }
+
     public void EndCinematic(Vector3 lookDirection)
     {
         cinematic = false;
@@ -120,7 +129,7 @@ public class ThirdPersonCamera : MonoBehaviour
             combat = target.GetComponent<PlayerCombat>();
             if (lockOn != null) lockOn.RecenterRequested += OnRecenterRequested;
         }
-        SetCursorLocked(true);
+        if (!TitleScreen.Showing) SetCursorLocked(true); // 标题画面要用鼠标点按钮，先不锁
     }
 
     void OnDestroy()

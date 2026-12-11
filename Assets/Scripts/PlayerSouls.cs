@@ -92,6 +92,7 @@ public class PlayerSouls : MonoBehaviour
         }
         ApplyAttributes();
         stats.RestoreAll();
+        SaveSystem.RequestSave();
         return true;
     }
 
@@ -102,6 +103,27 @@ public class PlayerSouls : MonoBehaviour
             baseMaxHealth + (vigor - 10) * healthPerVigor,
             baseMaxStamina + (endurance - 10) * staminaPerEndurance);
         stats.DamageMultiplier = 1f + (strength - 10) * damagePerStrength;
+    }
+
+    /// <summary>地上还没捡回来的血迹（存档用）</summary>
+    public Bloodstain CurrentBloodstain => bloodstain;
+
+    /// <summary>读档：魂和属性</summary>
+    public void LoadState(int souls, int newVigor, int newEndurance, int newStrength)
+    {
+        Souls = souls;
+        vigor = newVigor;
+        endurance = newEndurance;
+        strength = newStrength;
+        ApplyAttributes();
+        stats.RestoreAll();
+    }
+
+    /// <summary>读档：上次掉在地上的魂</summary>
+    public void RestoreBloodstain(Vector3 position, int amount)
+    {
+        if (bloodstain != null) Destroy(bloodstain.gameObject);
+        bloodstain = Bloodstain.Spawn(position, amount, this, bloodstainMaterial);
     }
 
     void OnPlayerDied()
@@ -118,6 +140,7 @@ public class PlayerSouls : MonoBehaviour
             bloodstain = Bloodstain.Spawn(where, Souls, this, bloodstainMaterial);
             Souls = 0;
         }
+        SaveSystem.RequestSave();
     }
 
     /// <summary>捡回血迹里的魂（Bloodstain 调用）</summary>
@@ -126,5 +149,6 @@ public class PlayerSouls : MonoBehaviour
         Souls += stain.Amount;
         if (bloodstain == stain) bloodstain = null;
         Destroy(stain.gameObject);
+        SaveSystem.RequestSave();
     }
 }

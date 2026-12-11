@@ -79,6 +79,14 @@ public class ItemPickup : MonoBehaviour
         GameFeel.Play(Sfx.Souls, transform.position + Vector3.up * 0.5f, 1f);
         if (hud != null) hud.ShowBanner(bannerText, 2.5f);
         gameObject.SetActive(false);
+        SaveSystem.RequestSave();
+    }
+
+    /// <summary>读档：这个东西以前捡过了</summary>
+    public void MarkTaken()
+    {
+        PickedUp = true;
+        gameObject.SetActive(false);
     }
 
     static bool InteractPressed()

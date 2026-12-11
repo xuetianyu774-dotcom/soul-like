@@ -7,7 +7,7 @@ using UnityEngine.UI;
 
 /// <summary>
 /// 暂停菜单：Esc（手柄 Start）打开 / 关闭。
-///   Resume / Settings（音量、视角灵敏度、反转 Y 轴）/ Controls（按键说明）/ Quit
+///   Resume / Settings（音量、视角灵敏度、反转 Y 轴）/ Controls（按键说明）/ Return to Title / Quit Game
 /// 开始游戏时自动生成，不需要放进场景。设置会存到 PlayerPrefs（见 GameSettings）。
 /// </summary>
 public class PauseMenu : MonoBehaviour
@@ -31,10 +31,11 @@ public class PauseMenu : MonoBehaviour
     GameObject currentPage;
     Selectable firstMain, firstSettings, firstControls;
     bool open;
+    Action titleBack; // 从标题画面打开的设置页：关掉时回到标题
     Font font;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
-    static void Create()
+    public static void Create()
     {
         if (FindAnyObjectByType<PauseMenu>() != null) return;
         new GameObject("PauseMenu").AddComponent<PauseMenu>();
@@ -83,8 +84,7 @@ public class PauseMenu : MonoBehaviour
             return;
         }
 
-        if (menuKey) { if (currentPage == mainPage) Close(); else ShowPage(mainPage); }
-        else if (backKey) { if (currentPage == mainPage) Close(); else ShowPage(mainPage); }
+        if (menuKey || backKey) GoBack();
 
         // 手柄 / 键盘操作时，保证总有一个选中的按钮
         if (EventSystem.current != null && EventSystem.current.currentSelectedGameObject == null && !MouseMovedRecently())
@@ -92,6 +92,34 @@ public class PauseMenu : MonoBehaviour
     }
 
     bool MouseMovedRecently() => Mouse.current != null && Mouse.current.delta.ReadValue().sqrMagnitude > 0.01f;
+
+    /// <summary>标题画面的 Settings：只显示设置页，Back 回到标题（不暂停游戏）</summary>
+    public static void OpenSettingsFromTitle(Action onBack)
+    {
+        if (instance == null) Create();
+        var menu = instance != null ? instance : FindAnyObjectByType<PauseMenu>();
+        if (menu == null) { onBack?.Invoke(); return; }
+        menu.titleBack = onBack ?? (() => { });
+        menu.open = true;
+        menu.canvas.gameObject.SetActive(true);
+        menu.ShowPage(menu.settingsPage);
+    }
+
+    /// <summary>Esc / 手柄 B / Back 按钮：设置页、操作页回到主页；主页关掉菜单</summary>
+    void GoBack()
+    {
+        if (titleBack != null)
+        {
+            open = false;
+            GameSettings.Save();
+            canvas.gameObject.SetActive(false);
+            var back = titleBack;
+            titleBack = null;
+            back();
+        }
+        else if (currentPage == mainPage) Close();
+        else ShowPage(mainPage);
+    }
 
     public void Open()
     {
@@ -138,8 +166,15 @@ public class PauseMenu : MonoBehaviour
         if (first != null) EventSystem.current.SetSelectedGameObject(first.gameObject);
     }
 
+    void ReturnToTitle()
+    {
+        Close();
+        TitleScreen.ReturnToTitle();
+    }
+
     void Quit()
     {
+        SaveSystem.SaveNow();
 #if UNITY_EDITOR
         Close();
         UnityEditor.EditorApplication.isPlaying = false;
@@ -191,6 +226,7 @@ public class PauseMenu : MonoBehaviour
         firstMain = MenuButton(page, "Resume", Close);
         MenuButton(page, "Settings", () => ShowPage(settingsPage));
         MenuButton(page, "Controls", () => ShowPage(controlsPage));
+        MenuButton(page, "Return to Title", ReturnToTitle);
         MenuButton(page, "Quit Game", Quit);
         Spacer(page, 30f);
         Label(page, "Esc / Start: back to game", 22, Dim, 40f);
@@ -216,7 +252,7 @@ public class PauseMenu : MonoBehaviour
             settingsPage = BuildSettings(parent);
             ShowPage(settingsPage);
         });
-        MenuButton(page, "Back", () => ShowPage(mainPage));
+        MenuButton(page, "Back", GoBack);
         return page.gameObject;
     }
 
@@ -251,7 +287,7 @@ public class PauseMenu : MonoBehaviour
         }
         Label(page, "Attack from behind to backstab. When an enemy kneels (poise broken), attack it to execute.", 22, Dim, 50f);
         Spacer(page, 10f);
-        firstControls = MenuButton(page, "Back", () => ShowPage(mainPage));
+        firstControls = MenuButton(page, "Back", GoBack);
         return page.gameObject;
     }
 
