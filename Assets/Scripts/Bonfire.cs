@@ -44,6 +44,18 @@ public class Bonfire : MonoBehaviour
     int sitFrame;
 
     bool restored; // 读档时已经设好了点没点燃
+    BonfireVfx vfx;
+
+    /// <summary>篝火的特效（火星、点火时的火光、休息时的火星漩涡）：没手动加就自动加上</summary>
+    BonfireVfx Vfx
+    {
+        get
+        {
+            if (vfx == null) vfx = GetComponent<BonfireVfx>();
+            if (vfx == null) vfx = gameObject.AddComponent<BonfireVfx>();
+            return vfx;
+        }
+    }
 
     void Start()
     {
@@ -61,7 +73,7 @@ public class Bonfire : MonoBehaviour
     {
         // 火光闪烁
         if (IsLit && fireLight != null)
-            fireLight.intensity = lightIntensity * (0.85f + 0.3f * Mathf.PerlinNoise(Time.time * 4f, 0f));
+            fireLight.intensity = lightIntensity * (0.85f + 0.3f * Mathf.PerlinNoise(Time.time * 4f, 0f)) * Vfx.LightMultiplier;
 
         if (player == null)
         {
@@ -109,6 +121,7 @@ public class Bonfire : MonoBehaviour
         Restore();
         if (hud != null) hud.ShowBanner("BONFIRE LIT", 2.5f);
         GameFeel.Play(Sfx.BonfireLit, transform.position, 1f);
+        Vfx.PlayLit(player.transform);
 
         LockPlayer(movePlayer: false);
         if (playerAnimator != null) playerAnimator.PlayAction("LightBonfire");
@@ -124,6 +137,7 @@ public class Bonfire : MonoBehaviour
         WorldReset.ResetEnemies();
         if (hud != null) hud.ShowBanner("RESTED", 2.5f);
         GameFeel.Play(Sfx.Rest, transform.position, 0.8f);
+        Vfx.BeginRest(player.transform);
 
         LockPlayer(movePlayer: true);
         if (playerAnimator != null) playerAnimator.PlayAction("SitDown");
@@ -163,6 +177,7 @@ public class Bonfire : MonoBehaviour
                 else if (LeavePressed())
                 {
                     if (playerAnimator != null) playerAnimator.PlayAction("StandUp");
+                    Vfx.EndRest();
                     interaction = Interaction.StandingUp;
                     interactionTimer = standUpDuration;
                 }
@@ -191,6 +206,7 @@ public class Bonfire : MonoBehaviour
     void Release()
     {
         interaction = Interaction.None;
+        Vfx.EndRest();
         if (controller != null) controller.ControlLocked = false;
     }
 
@@ -212,6 +228,7 @@ public class Bonfire : MonoBehaviour
     void SetLit(bool lit)
     {
         IsLit = lit;
+        Vfx.SetLit(lit);
         if (fireVisual != null) fireVisual.SetActive(lit);
         if (fireLight != null) fireLight.enabled = lit;
     }

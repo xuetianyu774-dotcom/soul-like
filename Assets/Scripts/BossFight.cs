@@ -414,10 +414,10 @@ public class BossFight : MonoBehaviour
         GameFeel.Shake(0.5f);
         if (hud != null) StartCoroutine(VictoryBanner());
 
-        // 雾门消散，篝火出现
+        // 雾门慢慢消散，篝火出现
         if (fogGates != null)
             foreach (var gate in fogGates)
-                if (gate != null) gate.gameObject.SetActive(false);
+                if (gate != null) gate.Dissipate();
         if (victoryObjects != null)
             foreach (var go in victoryObjects)
                 if (go != null) go.SetActive(true);

@@ -1,12 +1,12 @@
 # Soul-like — アクションRPG プロトタイプ（Unity 6）
 
-**ステータス：開発中 — プレイ可能なプロトタイプ v0.1**
+**ステータス：開発中 — プレイ可能なプロトタイプ v0.2**（レベルはグレーボックス、UI は仮。[未実装・今後の予定](#未実装今後の予定) を参照）
 
 [English README](README.md)
 
 Unity 6（URP）で制作している三人称ソウルライク・アクションゲームです。
 篝火、ショートカットでつながる短いダンジョン、スケルトンの守備隊、2 フェーズのボス戦、
-そしてスタミナ・体幹（ポイズ）・バックスタブ・打撃感を軸にした戦闘システムを実装しています。
+そしてスタミナ・体幹（ポイズ）・致命の一撃・打撃感を軸にした戦闘システムを実装しています。
 
 <!-- 自分の動画・GIF に差し替えてください -->
 > **プレイ動画：** _YouTube / Bilibili のリンク_
@@ -25,7 +25,10 @@ Unity 6（URP）で制作している三人称ソウルライク・アクショ�
 - 投げナイフ：所持数に限りあり（篝火で補充）、正面の敵を自動で狙う（弓兵の構えを中断できる）
 - 攻撃・ローリング・ガード・ダッシュでスタミナを消費、ローリングの無敵時間
 - 盾ガード（スタミナ削り、ガードブレイクあり）
-- **バックスタブ**：敵の背後から攻撃すると位置を吸着し、敵を拘束 → 刺突 → ダウン → 起き上がり
+- **バックスタブ（致命の一撃）**：敵の背後から攻撃すると、剣が体を貫いて敵が刃に吊り下がり、
+  蹴り飛ばして剣から外す（蹴りの間も手は IK で柄を握ったまま）。スケルトンは骨になって崩れる
+- **ダウン**：重い攻撃を受けるとプレイヤーが倒れ、敵が追撃・処刑してくる。起き上がり時に転がって避ける猶予あり。
+  ダウン後の数秒間はスタミナ回復が遅くなる
 - 対象切り替え付きの**ロックオン**カメラ
 
 ### 敵
@@ -40,18 +43,33 @@ Unity 6（URP）で制作している三人称ソウルライク・アクショ�
   盾兵（正面の攻撃をガード、ガード後にシールドバッシュで反撃、ガード耐久、蹴りでガード崩し）、
   狂戦士（普段は脆いが、咆哮すると赤く光って怯まない 4〜5 連撃・跳び斬りを繰り出し、その後息切れする。距離を取ってから反撃）、
   弓兵（重力のある矢、距離を取る）、巨漢。近くで回復薬を飲むと敵が一気に攻めてくる
+- ガードを崩されて吹き飛んだプレイヤーを敵が追いかけ、振り下ろしでとどめを刺しにくる
 
 ### ボス「Bone Warden, the Ossuary King（骨の守護者）」
-- 骨の山として眠っており、プレイヤーが入るとフォグゲートが閉じて起き上がる
+- 骨の山として眠っており、プレイヤーが入るとフォグゲートが閉じて起き上がる（BGM に合わせた咆哮の登場演出）
 - HP 50% で第 2 フェーズ：一度崩れて組み直し、速く・強くなり新技を使用
   （ディレイ叩きつけ、4 連撃、2 連続飛びかかり）、叩きつけで衝撃波
 - ダメージ表示付きボス HP バー、2 レイヤーのアダプティブ BGM（第 2 フェーズの層がフェードイン）
+- 倒すと体が骨になって崩れ、フォグゲートが消えて篝火が現れる
 
 ### ワールド
+- エリア：入口の広間、骨の穴、礼拝堂（2 つ目の篝火）、ボス部屋
 - 篝火：休息（回復、回復瓶の補充、敵の復活）、ソウルでレベルアップ
 - ソウルと血痕：死ぬとソウルを落とし、次の挑戦で回収できる
-- はしご（昇降、滑り降り、上で乗り越え）、ショートカットの扉、フォグゲート、落下ダメージ
+- はしご（昇降、滑り降り、上で乗り越え）、ショートカットの扉、フォグゲート、落下ダメージ、アイテム拾得
 - 回復瓶：上半身だけで飲み、脚は歩き続ける
+
+### メニュー・セーブ
+- **3 つのセーブスロット**付きタイトル画面。篝火と 30 秒ごとに自動セーブ
+- 設定付きポーズメニュー（全体／BGM／効果音／環境音の音量、カメラ上下反転など）
+
+### エフェクト・雰囲気（コードで生成）
+- **フォグゲート**：流れる何層もの霧と不透明な芯（ボス部屋の中は見えない）、渦巻く霧の塊と舞い上がる光の粒。
+  くぐると霧が押し分けられ、ボスを倒すと消えていく
+- **篝火**：舞い上がる火の粉。点火時に炎が一瞬強まり火の粉が噴き出す。休息中は火の粉が渦を巻き、金色の光で回復を表現。
+  座ると画面いっぱいに煙が押し寄せ、ゆっくり晴れていく
+- **シーンの霧**：床や壁に触れるところで柔らかく消える立体的な霧（地面を這う霧＋空中の薄い霧）、遠景の霧、漂う塵。
+  松明とボスの炎エフェクト
 
 ### 打撃感
 - プレイヤーと敵の両方にヒットストップ、トラウマ方式のカメラシェイク
@@ -76,10 +94,11 @@ Unity 6（URP）で制作している三人称ソウルライク・アクショ�
 | 分類 | ファイル |
 |---|---|
 | プレイヤー | `PlayerController`, `PlayerCombat`, `PlayerBlock`, `PlayerLockOn`, `PlayerHealing`, `PlayerStats`, `PlayerSouls`, `PlayerAnimator`, `ThrowingKnife` |
-| 敵 | `EnemyAI`, `EnemyHealth`, `EnemyAnimator`, `BossFight`, `BonePile`, `EnemyArcher`, `ArcherIK`, `Arrow`, `EnemyShield`, `EnemyBerserker` |
+| 敵 | `EnemyAI`, `EnemyHealth`, `EnemyAnimator`, `BossFight`, `BossIntro`, `BonePile`, `BoneScatter`, `EnemyArcher`, `ArcherIK`, `Arrow`, `EnemyShield`, `EnemyBerserker` |
 | ワールド | `Bonfire`, `Ladder`, `ShortcutDoor`, `FogGate`, `Bloodstain`, `WorldReset`, `DamageZone`, `KillZone`, `ItemPickup` |
 | 演出／カメラ | `GameFeel`, `FootstepAudio`, `ThirdPersonCamera` |
-| UI | `UI/PlayerHUD`, `UI/BossHealthBar`, `UI/LevelUpMenu` |
+| エフェクト／雰囲気 | `VfxKit`, `FogGateVfx`, `BonfireVfx`, `BonfireRestSmoke`, `SceneAtmosphere`, `FireVfx`, `OssuaryWardenFX` |
+| UI／セーブ | `UI/TitleScreen`, `UI/PauseMenu`, `UI/PlayerHUD`, `UI/BossHealthBar`, `UI/LevelUpMenu`, `SaveSystem`, `GameSettings` |
 | エディタ拡張 | `Editor/GreyboxLevelBuilder`, `Editor/PlayerAnimationSetup`, `Editor/EnemyAnimationSetup`, `Editor/EnemyMovesets`, `Editor/ArcherSetup`, `Editor/ShieldmanSetup`, `Editor/ZFightingFixer`, `Editor/GameFeelSetup` |
 
 ---
@@ -106,14 +125,27 @@ Unity 6（URP）で制作している三人称ソウルライク・アクショ�
 
 ---
 
-## 今後の予定
+## 未実装・今後の予定
 
-- [ ] レベル拡張：細い橋の骨の穴、2 つ目の篝火がある礼拝堂、上層通路でつながるループ
-- [ ] アイテム、隠し壁、任意エリア（エレベーターで降りる地下墓所と中ボス）
+実装済み：
+- [x] 骨の穴と礼拝堂のエリア、2 つ目の篝火、アイテム拾得
 - [x] 新しい敵（盾持ちスケルトン、弓兵、狂戦士）
-- [ ] タイトル画面、ポーズメニュー、設定
-- [ ] セーブ機能
-- [ ] グレーボックスのアート差し替え
+- [x] タイトル画面、ポーズメニュー、設定
+- [x] セーブ機能（3 スロット）
+- [x] ソウル風の致命の一撃、プレイヤーのダウンと処刑
+- [x] フォグゲート、篝火、シーンの霧のエフェクト
+
+未実装・改善が必要な点：
+- [ ] **レベルが未完成**：まだグレーボックス。上層通路のループ、隠し壁、エレベーターで降りる任意エリア（地下墓所と中ボス）
+- [ ] **モデルが多く未制作**：環境アート（壁・床・小物）、敵モデルの追加。レベル全体のアートとライティングの作り込み
+- [ ] **武器・装備の切り替えができない**：剣と盾 1 種類のみ。インベントリ・装備メニューなし
+- [ ] **HUD が仮のまま**：HP・スタミナ・アイテム欄がただの枠で、UI アートが未制作
+- [ ] **ボス第 2 フェーズへの移行演出が簡素**：カメラ・アニメーション・エフェクトを含むムービーが必要
+- [ ] **ボスの攻撃パターンに改善の余地**：技のバリエーション、予備動作の分かりやすさ、連撃の派生
+- [ ] パリィ／致命の一撃（正面）がない
+- [ ] ローリングが仮のアニメーション（落下からの受け身のクリップを流用）
+- [ ] NPC、アイテム説明、ストーリーがない
+- [ ] パフォーマンス調整（ライトのベイク、LOD）とテストの追加
 
 ---
 
@@ -125,14 +157,19 @@ Unity 6（URP）で制作している三人称ソウルライク・アクショ�
   1. Mixamo：*Paladin J Nordstrom* と剣と盾のアニメーションパック
      （＋ Drinking, Climbing Ladder, Climbing To Top, Falling To Roll）→ `Assets/Animations/Mixamo/`
   2. Unity Asset Store：*Dungeon Skeletons*（demo）→ `Assets/DungeonCharacters/`
-  3. Unity で順に実行：`Tools → Soul-like → Build Greybox Level`、
+  3. 任意：*Free Fire VFX URP*（Vefects）→ `Assets/Vefects/`、BGM パック（クレジット参照）
+  4. Unity で順に実行：`Tools → Soul-like → Build Greybox Level`、
      `Setup Player Animation`、`Setup Enemy Animation`、`Setup Hit Feel and Sound`
+     （任意パックを入れた場合は `Add Fire Effects`、`Setup Music` も）
 - Releases の Windows ビルドにはすべて含まれており、そのまま遊べます。
 
 ## クレジット
 
 - キャラクター・アニメーション：[Mixamo](https://www.mixamo.com)（Adobe）
 - スケルトンの敵モデル：Dungeon Skeletons（demo）、Unity Asset Store
-- 剣と盾のモデル：本プロジェクト用に Blender で制作
-- コード、レベル、効果音、BGM：本プロジェクト用に制作
+- 炎エフェクト：Vefects — Free Fire VFX（URP）、Unity Asset Store
+- 一部の武器・衝撃音：Demo Ancient Weapons Pack、SwordSoundPack（編集して使用）
+- BGM：*Dark Dungeon Ambient Music*（juanjo_sound）、*Knight On Duty*
+- 剣と盾のモデル、ボスのモデル：本プロジェクト用に Blender で制作
+- コード、レベル、その他の効果音、ボス BGM：本プロジェクト用に制作
 <!-- 任意：「AI によるコーディング支援（Claude）を利用して開発。ゲームデザイン・ディレクション・テストは本人。」 -->

@@ -2,7 +2,7 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 
 /// <summary>
-/// 雾门（占位）：一面半透明的墙，平时挡路。走到它跟前按 E（手柄 A / ×），
+/// 雾门：一面雾墙（样子由 FogGateVfx 做：流动的雾、翻滚的雾团、光点），平时挡路。走到它跟前按 E（手柄 A / ×），
 /// 角色会自己慢慢穿过去，走到另一边（两边都能穿）。
 /// 穿门时玩家不能操作；穿过之后雾门还在，想回去再按一次 E。
 /// </summary>
@@ -32,6 +32,21 @@ public class FogGate : MonoBehaviour
     Vector3 target;
     Vector3 passDirection;
     float passTimer;
+    FogGateVfx vfx;
+
+    void Start()
+    {
+        // 雾门的样子（流动的雾、光点）：没手动加就自动加上
+        vfx = GetComponent<FogGateVfx>();
+        if (vfx == null) vfx = gameObject.AddComponent<FogGateVfx>();
+    }
+
+    /// <summary>Boss 打倒了：雾慢慢散掉，散完后雾门关掉</summary>
+    public void Dissipate()
+    {
+        if (vfx != null && isActiveAndEnabled) vfx.Dissipate();
+        else gameObject.SetActive(false);
+    }
 
     void Update()
     {
@@ -70,6 +85,7 @@ public class FogGate : MonoBehaviour
     {
         passing = true;
         GameFeel.Play(Sfx.FogPass, transform.position + Vector3.up, 0.9f);
+        if (vfx != null) vfx.OnPass(direction);
         passTimer = 0f;
         passDirection = direction;
         target = transform.position + direction * exitDistance;
